@@ -1,7 +1,7 @@
 # Test-runner image for the striatum examples.
 
 # uv 0.13.8 (digest-pinned; Dependabot's docker ecosystem keeps it current)
-FROM ghcr.io/astral-sh/uv@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+FROM ghcr.io/astral-sh/uv@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
 
 # golang 1.27, matching the version declared in go.mod
 FROM golang@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666
