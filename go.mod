@@ -3,7 +3,7 @@ module github.com/hbelmiro/striatum
 go 1.27
 
 require (
-	github.com/go-git/go-git/v5 v5.19.3
+	github.com/go-git/go-git/v5 v5.19.4
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.43.0
