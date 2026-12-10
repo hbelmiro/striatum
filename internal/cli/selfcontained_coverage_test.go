@@ -197,7 +197,8 @@ func TestInspect_SelfContainedProvenanceWarnings(t *testing.T) {
 			}
 			files = append(files, ".striatum/provenance.json")
 		}
-		pi.Files = append(files, "SKILL.md")
+		files = append(files, "SKILL.md")
+		pi.Files = files
 		layout := t.TempDir()
 		if _, err := oci.PackPreparedToLayout(t.Context(), pi, layout, "provtest:1.0.0"); err != nil {
 			t.Fatal(err)

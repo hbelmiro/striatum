@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hbelmiro/striatum/pkg/artifact"
 )
 
 // manifestFlagUsage is the description for -f / --manifest on validate, pack, and push.
@@ -29,11 +31,12 @@ func resolveManifestAndProjectRoot(manifestFlag string) (manifestPath, projectRo
 	}
 	rel := strings.TrimSpace(manifestFlag)
 	var candidate string
-	if rel == "" {
+	switch {
+	case rel == "":
 		candidate = filepath.Join(wd, defaultManifestName)
-	} else if filepath.IsAbs(rel) {
+	case filepath.IsAbs(rel):
 		candidate = filepath.Clean(rel)
-	} else {
+	default:
 		candidate = filepath.Clean(filepath.Join(wd, rel))
 	}
 	if !strings.EqualFold(filepath.Base(candidate), defaultManifestName) {
@@ -45,4 +48,24 @@ func resolveManifestAndProjectRoot(manifestFlag string) (manifestPath, projectRo
 	}
 	projectRoot = filepath.Dir(manifestPath)
 	return manifestPath, projectRoot, nil
+}
+
+// loadValidatedManifest resolves the -f / --manifest flag, loads artifact.json,
+// and validates the manifest schema and that all spec.files exist.
+func loadValidatedManifest(manifestFlag string) (*artifact.Manifest, string, error) {
+	manifestPath, projectRoot, err := resolveManifestAndProjectRoot(manifestFlag)
+	if err != nil {
+		return nil, "", err
+	}
+	m, err := artifact.Load(manifestPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("load manifest: %w", err)
+	}
+	if err := artifact.Validate(m); err != nil {
+		return nil, "", fmt.Errorf("invalid manifest: %w", err)
+	}
+	if err := artifact.ValidateLocal(m, projectRoot); err != nil {
+		return nil, "", fmt.Errorf("validate local files: %w", err)
+	}
+	return m, projectRoot, nil
 }

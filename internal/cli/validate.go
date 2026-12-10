@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 
-	"github.com/hbelmiro/striatum/pkg/artifact"
 	"github.com/hbelmiro/striatum/pkg/resolver"
 	"github.com/spf13/cobra"
 )
@@ -17,19 +16,9 @@ func newValidateCmd() *cobra.Command {
 		Long:    "Validates schema and that all spec.files exist (paths are relative to the manifest file's directory). Use --check-deps to verify dependencies resolve from their declared sources.",
 		Example: "  striatum validate\n  striatum validate -f path/to/artifact.json\n  striatum validate --check-deps",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			manifestPath, projectRoot, err := resolveManifestAndProjectRoot(manifestFlag)
+			m, _, err := loadValidatedManifest(manifestFlag)
 			if err != nil {
 				return err
-			}
-			m, err := artifact.Load(manifestPath)
-			if err != nil {
-				return fmt.Errorf("load manifest: %w", err)
-			}
-			if err := artifact.Validate(m); err != nil {
-				return fmt.Errorf("invalid manifest: %w", err)
-			}
-			if err := artifact.ValidateLocal(m, projectRoot); err != nil {
-				return fmt.Errorf("validate local files: %w", err)
 			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Manifest is valid.")
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "All files referenced in spec.files exist.")

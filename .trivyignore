@@ -1,0 +1,4 @@
+# examples/docker/Dockerfile is a one-shot test-runner image: the process runs
+# to completion and exits, so a HEALTHCHECK would never fire (mirrors the
+# checkov:skip=CKV_DOCKER_2 on the Dockerfile).
+DS-0026

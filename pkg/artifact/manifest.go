@@ -24,6 +24,7 @@ func IsValidDigest(s string) bool { return digestPattern.MatchString(s) }
 // IsValidCommitSHA reports whether s is a valid full-length Git commit SHA (40 lowercase hex chars).
 func IsValidCommitSHA(s string) bool { return commitPattern.MatchString(s) }
 
+// SupportedAPIVersion is the artifact manifest API version accepted by this build.
 const SupportedAPIVersion = "striatum.dev/v1alpha2"
 
 var supportedKinds = map[string]bool{
@@ -74,8 +75,10 @@ type OCIDependency struct {
 	Digest       string `json:"digest,omitempty"`
 }
 
+// Source identifies the dependency source kind.
 func (d *OCIDependency) Source() string { return "oci" }
 
+// CanonicalRef returns the dependency reference, digest-pinned when known.
 func (d *OCIDependency) CanonicalRef() string {
 	s := d.RegistryHost + "/" + d.Repository + ":" + d.Tag
 	if d.Digest != "" {
@@ -84,6 +87,7 @@ func (d *OCIDependency) CanonicalRef() string {
 	return s
 }
 
+// Validate checks required fields and their formats.
 func (d *OCIDependency) Validate() error {
 	if strings.TrimSpace(d.RegistryHost) == "" {
 		return errors.New("oci dependency: registry is required")
@@ -100,6 +104,7 @@ func (d *OCIDependency) Validate() error {
 	return nil
 }
 
+// MarshalJSON serializes the dependency with its source discriminator.
 func (d *OCIDependency) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Source     string `json:"source"`
@@ -128,8 +133,10 @@ type GitDependency struct {
 	Entrypoint string   `json:"entrypoint,omitempty"`
 }
 
+// Source identifies the dependency source kind.
 func (d *GitDependency) Source() string { return "git" }
 
+// CanonicalRef returns the dependency reference, commit-pinned when known.
 func (d *GitDependency) CanonicalRef() string {
 	s := "git:" + d.URL + "@" + d.Ref
 	if d.Path != "" {
@@ -144,6 +151,7 @@ func (d *GitDependency) CanonicalRef() string {
 	return s
 }
 
+// Validate checks required fields and their formats.
 func (d *GitDependency) Validate() error {
 	if strings.TrimSpace(d.URL) == "" {
 		return errors.New("git dependency: url is required")
@@ -228,7 +236,12 @@ func validateGitEntrypoint(entrypoint string, files []string) error {
 	return nil
 }
 
+// MarshalJSON serializes the dependency with its source discriminator and
+// the resolved commit when present.
 func (d *GitDependency) MarshalJSON() ([]byte, error) {
+	// jscpd:ignore-start
+	// The anonymous struct must restate the GitDependency field tags; embedding
+	// GitDependency here recurses infinitely under encoding/json/v2.
 	return json.Marshal(struct {
 		Source     string   `json:"source"`
 		URL        string   `json:"url"`
@@ -250,6 +263,7 @@ func (d *GitDependency) MarshalJSON() ([]byte, error) {
 		Kind:       d.Kind,
 		Entrypoint: d.Entrypoint,
 	})
+	// jscpd:ignore-end
 }
 
 // Manifest is the root type for artifact.json (v1alpha2).
@@ -277,6 +291,7 @@ type Spec struct {
 	Files      []string `json:"files"`
 }
 
+// UnmarshalJSON decodes a manifest, dispatching dependencies by source kind.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		APIVersion   string           `json:"apiVersion"`
@@ -331,6 +346,8 @@ func unmarshalDependency(data jsontext.Value, index int) (Dependency, error) {
 	}
 }
 
+// MarshalJSON serializes dependencies as raw values preserving their
+// source-specific encodings.
 func (m *Manifest) MarshalJSON() ([]byte, error) {
 	var rawDeps []jsontext.Value
 	for _, d := range m.Dependencies {

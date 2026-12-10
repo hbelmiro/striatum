@@ -4,10 +4,10 @@ This example shows `--self-contained`, which bundles the full dependency closure
 
 ## Layout
 
-| Directory | Kind | Role |
-| --- | --- | --- |
-| `helper-a/` | Skill | Standalone helper pushed as an image |
-| `helper-b/` | Skill | Standalone helper pushed as an image |
+| Directory       | Kind  | Role                                 |
+|-----------------|-------|--------------------------------------|
+| `helper-a/`     | Skill | Standalone helper pushed as an image |
+| `helper-b/`     | Skill | Standalone helper pushed as an image |
 | `bundle-skill/` | Skill | Root skill with two OCI dependencies |
 
 ## Push the helpers first

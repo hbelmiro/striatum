@@ -326,13 +326,9 @@ func runInstall(cmd *cobra.Command, reference, target, projectPath string, force
 	}
 	if rootManifest == nil {
 		if strings.HasPrefix(reference, "git:") {
-			loc, err := registry.ParseReference(reference)
+			gitDep, err := parseGitDependency(reference)
 			if err != nil {
-				return fmt.Errorf("parse git reference: %w", err)
-			}
-			gitDep, ok := loc.(*artifact.GitDependency)
-			if !ok {
-				return fmt.Errorf("expected git dependency from %q", reference)
+				return err
 			}
 			if kind != "" {
 				if !artifact.IsSupportedKind(kind) {
@@ -351,7 +347,7 @@ func runInstall(cmd *cobra.Command, reference, target, projectPath string, force
 			if err != nil {
 				return fmt.Errorf("create staging dir: %w", err)
 			}
-			if err := defaultRouter().Pull(ctx, loc, stagingDir); err != nil {
+			if err := defaultRouter().Pull(ctx, gitDep, stagingDir); err != nil {
 				_ = os.RemoveAll(stagingDir)
 				return fmt.Errorf("pull git artifact: %w", err)
 			}
@@ -429,11 +425,7 @@ func runInstall(cmd *cobra.Command, reference, target, projectPath string, force
 
 	var resolved []resolver.ResolvedArtifact
 	if len(rootManifest.Dependencies) == 0 {
-		resolved = []resolver.ResolvedArtifact{{
-			Name:     rootManifest.Metadata.Name,
-			Version:  rootManifest.Metadata.Version,
-			Manifest: rootManifest,
-		}}
+		resolved = rootAsResolved(rootManifest)
 	} else {
 		fetcher := NewCacheFirstFetcher(NewRemoteFetcher())
 		var err error
@@ -535,17 +527,7 @@ func runLocalInstall(cmd *cobra.Command, reference, target, projectPath string, 
 				defer cleanup()
 				return atomicReplaceCacheDir(created, depCacheDir)
 			}
-			var digestFn installer.DigestFunc
-			if ociDep, ok := res.Dependency.(*artifact.OCIDependency); ok {
-				digestFn = ociDependencyDigestFn(ociDep)
-			}
-			if gitDep, ok := res.Dependency.(*artifact.GitDependency); ok {
-				capturedDep := gitDep
-				gitBack := &gitbackend.Backend{}
-				digestFn = func(ctx context.Context) (string, error) {
-					return gitBack.ResolveCommit(ctx, capturedDep)
-				}
-			}
+			digestFn := dependencyDigestFn(res.Dependency)
 			if err := installer.EnsureInCache(ctx, depCacheDir, pullFn, digestFn); err != nil {
 				return fmt.Errorf("pull %s@%s: %w", res.Name, res.Version, err)
 			}
@@ -598,6 +580,8 @@ func copyLocalToCache(srcDir, cacheDir string, files []string) error {
 				return fmt.Errorf("create dir for %s: %w", f, err)
 			}
 		}
+		// jscpd:ignore-start
+		// Trivial file copy; a shared helper is not worth a cross-package API.
 		srcData, err := os.ReadFile(src)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", f, err)
@@ -609,6 +593,7 @@ func copyLocalToCache(srcDir, cacheDir string, files []string) error {
 		if err := os.WriteFile(dst, srcData, info.Mode()); err != nil {
 			return fmt.Errorf("write %s: %w", f, err)
 		}
+		// jscpd:ignore-end
 	}
 	return nil
 }
@@ -618,21 +603,14 @@ func installResolvedArtifacts(cmd *cobra.Command, resolved []resolver.ResolvedAr
 		return installMemoryArtifacts(cmd, resolved, rootManifest, target, projectPath, rootSourceRef, force, allExistingProjects)
 	}
 
-	normProject := ""
-	if projectPath != "" {
-		abs, err := filepath.Abs(projectPath)
-		if err != nil {
-			return fmt.Errorf("resolve project path %q: %w", projectPath, err)
-		}
-		normProject = abs
+	normProject, err := normalizeProjectPath(projectPath)
+	if err != nil {
+		return err
 	}
 
-	existing, err := installer.LoadInstalled()
+	existing, err := loadInstalledEntries()
 	if err != nil {
-		return fmt.Errorf("load installed: %w", err)
-	}
-	if existing == nil {
-		existing = []installer.InstalledEntry{}
+		return err
 	}
 
 	rootName := rootManifest.Metadata.Name
@@ -690,12 +668,7 @@ func installResolvedArtifacts(cmd *cobra.Command, resolved []resolver.ResolvedAr
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	byKey := make(map[string]*installer.InstalledEntry)
-	for i := range existing {
-		e := &existing[i]
-		key := e.Kind + "|" + e.Name + "|" + e.Target + "|" + e.ProjectPath
-		byKey[key] = e
-	}
+	byKey := indexInstalledByKey(existing)
 	for _, r := range resolved {
 		if isEmbeddedDep(r) {
 			continue
@@ -725,12 +698,7 @@ func installResolvedArtifacts(cmd *cobra.Command, resolved []resolver.ResolvedAr
 			UpdatedAt:     now,
 		}
 	}
-	newEntries := make([]installer.InstalledEntry, 0, len(byKey))
-	for _, e := range byKey {
-		newEntries = append(newEntries, *e)
-	}
-	sortInstalledEntries(newEntries)
-	if err := installer.SaveInstalled(newEntries); err != nil {
+	if err := saveInstalledFromIndex(byKey); err != nil {
 		return fmt.Errorf("save installed: %w", err)
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Installed", len(resolved), "artifact(s)")
@@ -808,21 +776,13 @@ func installMemoryToDir(cmd *cobra.Command, cacheDir, targetDir, artifactName st
 }
 
 func saveMemoryDBEntries(rootName, rootVersion, target, rootSourceRef string, projectPaths []string) error {
-	existing, err := installer.LoadInstalled()
+	existing, err := loadInstalledEntries()
 	if err != nil {
-		return fmt.Errorf("load installed: %w", err)
-	}
-	if existing == nil {
-		existing = []installer.InstalledEntry{}
+		return err
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	byKey := make(map[string]*installer.InstalledEntry)
-	for i := range existing {
-		e := &existing[i]
-		key := e.Kind + "|" + e.Name + "|" + e.Target + "|" + e.ProjectPath
-		byKey[key] = e
-	}
+	byKey := indexInstalledByKey(existing)
 
 	for _, pp := range projectPaths {
 		key := "Memory|" + rootName + "|" + target + "|" + pp
@@ -838,12 +798,96 @@ func saveMemoryDBEntries(rootName, rootVersion, target, rootSourceRef string, pr
 		}
 	}
 
+	return saveInstalledFromIndex(byKey)
+}
+
+// normalizeProjectPath returns the absolute project path, or "" when unset.
+func normalizeProjectPath(projectPath string) (string, error) {
+	if projectPath == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(projectPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve project path %q: %w", projectPath, err)
+	}
+	return abs, nil
+}
+
+// loadInstalledEntries loads the installed-entries DB, guaranteeing a non-nil
+// slice.
+func loadInstalledEntries() ([]installer.InstalledEntry, error) {
+	existing, err := installer.LoadInstalled()
+	if err != nil {
+		return nil, fmt.Errorf("load installed: %w", err)
+	}
+	if existing == nil {
+		existing = []installer.InstalledEntry{}
+	}
+	return existing, nil
+}
+
+// indexInstalledByKey indexes installed entries by kind|name|target|project.
+func indexInstalledByKey(existing []installer.InstalledEntry) map[string]*installer.InstalledEntry {
+	byKey := make(map[string]*installer.InstalledEntry)
+	for i := range existing {
+		e := &existing[i]
+		key := e.Kind + "|" + e.Name + "|" + e.Target + "|" + e.ProjectPath
+		byKey[key] = e
+	}
+	return byKey
+}
+
+// dependencyDigestFn builds a DigestFunc for an OCI or git dependency (nil for
+// other dependency types).
+func dependencyDigestFn(dep artifact.Dependency) installer.DigestFunc {
+	if ociDep, ok := dep.(*artifact.OCIDependency); ok {
+		return ociDependencyDigestFn(ociDep)
+	}
+	if gitDep, ok := dep.(*artifact.GitDependency); ok {
+		return gitCommitDigestFn(gitDep)
+	}
+	return nil
+}
+
+// saveInstalledFromIndex flattens a by-key index of installed entries back
+// into the installed-entries DB, sorted deterministically.
+func saveInstalledFromIndex(byKey map[string]*installer.InstalledEntry) error {
 	newEntries := make([]installer.InstalledEntry, 0, len(byKey))
 	for _, e := range byKey {
 		newEntries = append(newEntries, *e)
 	}
 	sortInstalledEntries(newEntries)
 	return installer.SaveInstalled(newEntries)
+}
+
+// gitCommitDigestFn builds a DigestFunc resolving a git dependency to its commit SHA.
+func gitCommitDigestFn(dep *artifact.GitDependency) installer.DigestFunc {
+	backend := &gitbackend.Backend{}
+	return func(ctx context.Context) (string, error) {
+		return backend.ResolveCommit(ctx, dep)
+	}
+}
+
+// parseGitDependency parses a git: reference and asserts it yields a git dependency.
+func parseGitDependency(reference string) (*artifact.GitDependency, error) {
+	loc, err := registry.ParseReference(reference)
+	if err != nil {
+		return nil, fmt.Errorf("parse git reference: %w", err)
+	}
+	gitDep, ok := loc.(*artifact.GitDependency)
+	if !ok {
+		return nil, fmt.Errorf("expected git dependency from %q", reference)
+	}
+	return gitDep, nil
+}
+
+// rootAsResolved wraps a dependency-less root manifest as the resolved set.
+func rootAsResolved(rootManifest *artifact.Manifest) []resolver.ResolvedArtifact {
+	return []resolver.ResolvedArtifact{{
+		Name:     rootManifest.Metadata.Name,
+		Version:  rootManifest.Metadata.Version,
+		Manifest: rootManifest,
+	}}
 }
 
 func sortInstalledEntries(entries []installer.InstalledEntry) {
@@ -1020,25 +1064,12 @@ func ensureArtifactsInCache(ctx context.Context, reference, kind string, rootTar
 					if kind != "" {
 						gitDep.Kind = kind
 					}
-					capturedDep := gitDep
-					gitBack := &gitbackend.Backend{}
-					digestFn = func(ctx context.Context) (string, error) {
-						return gitBack.ResolveCommit(ctx, capturedDep)
-					}
+					digestFn = gitCommitDigestFn(gitDep)
 				}
 			}
 		} else {
 			// Dependency: check if it's an OCI dependency
-			if ociDep, ok := res.Dependency.(*artifact.OCIDependency); ok {
-				digestFn = ociDependencyDigestFn(ociDep)
-			}
-			if gitDep, ok := res.Dependency.(*artifact.GitDependency); ok {
-				capturedDep := gitDep
-				gitBack := &gitbackend.Backend{}
-				digestFn = func(ctx context.Context) (string, error) {
-					return gitBack.ResolveCommit(ctx, capturedDep)
-				}
-			}
+			digestFn = dependencyDigestFn(res.Dependency)
 		}
 
 		pullFn := func(ctx context.Context, _ string) error {

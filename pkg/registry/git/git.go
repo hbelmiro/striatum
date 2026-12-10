@@ -28,6 +28,7 @@ var _ registry.GitBackend = (*Backend)(nil)
 // Backend implements registry.GitBackend using go-git.
 type Backend struct{}
 
+// Inspect reads the artifact manifest from the git repository.
 func (b *Backend) Inspect(ctx context.Context, dep *artifact.GitDependency) (*artifact.Manifest, error) {
 	var m *artifact.Manifest
 	err := withTree(ctx, dep, func(tree *object.Tree, commit string) error {
@@ -46,6 +47,7 @@ func (b *Backend) Inspect(ctx context.Context, dep *artifact.GitDependency) (*ar
 	return m, err
 }
 
+// ResolveCommit returns the pinned commit, resolving the ref when needed.
 func (b *Backend) ResolveCommit(ctx context.Context, dep *artifact.GitDependency) (string, error) {
 	if dep.Commit != "" {
 		return dep.Commit, nil
@@ -65,7 +67,8 @@ func (b *Backend) ResolveCommit(ctx context.Context, dep *artifact.GitDependency
 	}
 
 	var candidates []string
-	if dep.Ref == "HEAD" {
+	switch {
+	case dep.Ref == "HEAD":
 		for _, ref := range refs {
 			if ref.Name().String() == "HEAD" {
 				if ref.Hash().IsZero() && ref.Target() != "" {
@@ -81,9 +84,9 @@ func (b *Backend) ResolveCommit(ctx context.Context, dep *artifact.GitDependency
 			}
 		}
 		return "", fmt.Errorf("HEAD not found in %s", dep.URL)
-	} else if strings.HasPrefix(dep.Ref, "refs/") {
+	case strings.HasPrefix(dep.Ref, "refs/"):
 		candidates = []string{dep.Ref}
-	} else {
+	default:
 		candidates = []string{
 			"refs/heads/" + dep.Ref,
 			"refs/tags/" + dep.Ref,
@@ -141,6 +144,7 @@ func (b *Backend) ResolveCommit(ctx context.Context, dep *artifact.GitDependency
 	return "", fmt.Errorf("ref %q not found in %s", dep.Ref, dep.URL)
 }
 
+// Pull checks out the dependency's files into outputDir.
 func (b *Backend) Pull(ctx context.Context, dep *artifact.GitDependency, outputDir string) error {
 	return withTree(ctx, dep, func(tree *object.Tree, commit string) error {
 		m, err := readManifestFromTree(tree, dep.Path)

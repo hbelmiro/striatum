@@ -1,12 +1,26 @@
+---
 repos:
-  - repo: https://github.com/golangci/golangci-lint
-    rev: v2.15.0
+  - repo: local
     hooks:
-      - id: golangci-lint
-        args: [--fix]
-
-  - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.50.1
-    hooks:
-      - id: markdownlint
-        args: [--fix]
+      # MegaLinter native mode: runs the fast NATIVE_LINTERS subset of
+      # .mega-linter.yml in seconds, without Docker, and applies fixes.
+      # Full runs (every active linter) happen in CI.
+      # mega-linter-native-* hooks are not released in any tag yet, hence the
+      # local hook on the beta runner instead of the oxsecurity/megalinter repo.
+      # Pinned to the exact beta build (not the floating @beta dist-tag) so a
+      # commit never executes newly published code; bump it on purpose.
+      - id: megalinter-native-incremental
+        name: MegaLinter native (files of the commit)
+        entry: npx --yes mega-linter-runner@10.2.1-beta202612082326.0
+        args:
+          - --native
+          - --fix
+          - --env
+          - CLEAR_REPORT_FOLDER=true
+          - --env
+          - LOG_LEVEL=warning
+          - --filesonly
+        language: system
+        require_serial: true
+        stages:
+          - pre-commit

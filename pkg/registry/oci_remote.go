@@ -24,6 +24,7 @@ func (b *OCIRemoteBackend) resolveRef(dep *artifact.OCIDependency) string {
 	return dep.Tag
 }
 
+// Inspect reads the artifact manifest from the remote registry.
 func (b *OCIRemoteBackend) Inspect(ctx context.Context, dep *artifact.OCIDependency) (*artifact.Manifest, error) {
 	repoPath := dep.RegistryHost + "/" + dep.Repository
 	reg, err := oci.NewRepository(repoPath)
@@ -33,6 +34,7 @@ func (b *OCIRemoteBackend) Inspect(ctx context.Context, dep *artifact.OCIDepende
 	return oci.Inspect(ctx, reg, b.resolveRef(dep))
 }
 
+// Pull downloads the dependency's files into outputDir.
 func (b *OCIRemoteBackend) Pull(ctx context.Context, dep *artifact.OCIDependency, outputDir string) error {
 	repoPath := dep.RegistryHost + "/" + dep.Repository
 	reg, err := oci.NewRepository(repoPath)

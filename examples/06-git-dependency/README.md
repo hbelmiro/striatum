@@ -4,8 +4,8 @@ This example shows a Skill that depends on another skill hosted in a Git reposit
 
 ## Layout
 
-| Directory | Kind | Role |
-| --- | --- | --- |
+| Directory        | Kind  | Role                               |
+|------------------|-------|------------------------------------|
 | `release-notes/` | Skill | Root skill with one Git dependency |
 
 ## The dependency declaration

@@ -4,10 +4,10 @@ This example shows how to pin an OCI dependency to an immutable content digest. 
 
 ## Layout
 
-| Directory | Kind | Role |
-| --- | --- | --- |
-| `pinned-helper/` | Skill | Standalone helper pushed as an image |
-| `pinned-skill/` | Skill | Root skill with a digest-pinned dependency |
+| Directory        | Kind  | Role                                       |
+|------------------|-------|--------------------------------------------|
+| `pinned-helper/` | Skill | Standalone helper pushed as an image       |
+| `pinned-skill/`  | Skill | Root skill with a digest-pinned dependency |
 
 ## Why pin a digest
 

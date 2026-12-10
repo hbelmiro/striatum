@@ -6,8 +6,8 @@ The `changelog-skill` artifact is the vehicle for the walkthrough. You will publ
 
 ## Layout
 
-| Directory | Kind | Role |
-| --- | --- | --- |
+| Directory          | Kind  | Role                                                    |
+|--------------------|-------|---------------------------------------------------------|
 | `changelog-skill/` | Skill | Skill that drafts changelog entries from commit history |
 
 ## How versioning works

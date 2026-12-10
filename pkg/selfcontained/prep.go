@@ -276,7 +276,8 @@ func Prepare(ctx context.Context, opts Options) (*Prepared, error) {
 	}
 
 	// Provenance document.
-	prov.Files = append(allFiles, ProvenancePath)
+	allFiles = append(allFiles, ProvenancePath)
+	prov.Files = allFiles
 	sort.Strings(prov.Files)
 	provJSON, err := json.Marshal(prov, jsontext.Multiline(true), jsontext.WithIndent("  "))
 	if err != nil {

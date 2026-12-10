@@ -31,8 +31,9 @@ func ValidateMemoryLinks(memoryDir, artifactName string) []string {
 	return warnings
 }
 
-func collectLinks(dir string) map[string]bool {
-	links := make(map[string]bool)
+// walkMarkdownFiles walks dir recursively and invokes fn with the contents of
+// each readable .md file.
+func walkMarkdownFiles(dir string, fn func(data []byte)) {
 	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".md") {
 			return nil
@@ -41,29 +42,28 @@ func collectLinks(dir string) map[string]bool {
 		if err != nil {
 			return nil
 		}
+		fn(data)
+		return nil
+	})
+}
+
+func collectLinks(dir string) map[string]bool {
+	links := make(map[string]bool)
+	walkMarkdownFiles(dir, func(data []byte) {
 		for _, match := range wikiLinkPattern.FindAllSubmatch(data, -1) {
 			links[string(match[1])] = true
 		}
-		return nil
 	})
 	return links
 }
 
 func collectKnownNames(memoryDir string) map[string]bool {
 	names := make(map[string]bool)
-	_ = filepath.Walk(memoryDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".md") {
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
+	walkMarkdownFiles(memoryDir, func(data []byte) {
 		name, _, fmErr := ParseMemoryFrontmatter(data)
 		if fmErr == nil && name != "" {
 			names[name] = true
 		}
-		return nil
 	})
 	return names
 }

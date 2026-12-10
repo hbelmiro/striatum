@@ -1,0 +1,9 @@
+---
+extends: default
+
+rules:
+  truthy:
+    check-keys: false
+  # SHA-pinned action references exceed the default 80-character limit.
+  line-length:
+    max: 150

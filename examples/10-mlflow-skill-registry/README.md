@@ -6,10 +6,10 @@ The flow uses two registries that should not be confused with each other. The OC
 
 ## Layout
 
-| Directory | Kind | Role |
-| --- | --- | --- |
-| `mlf-helper/` | Skill | Standalone helper pushed as an image |
-| `mlf-skill/` | Skill | Root skill with one OCI dependency on `mlf-helper` |
+| Directory     | Kind  | Role                                               |
+|---------------|-------|----------------------------------------------------|
+| `mlf-helper/` | Skill | Standalone helper pushed as an image               |
+| `mlf-skill/`  | Skill | Root skill with one OCI dependency on `mlf-helper` |
 
 The committed `mlf-skill/artifact.json` declares the dependency:
 

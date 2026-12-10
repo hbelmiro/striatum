@@ -96,7 +96,7 @@ Artifacts can declare OCI and Git dependencies. During `pack` and `pull`, Striat
 ```
 
 | Field                   | Description                                        |
-| ----------------------- | -------------------------------------------------- |
+|-------------------------|----------------------------------------------------|
 | `apiVersion`            | Schema version (currently `striatum.dev/v1alpha2`) |
 | `kind`                  | `Skill`, `Prompt`, or `Workflow`                   |
 | `metadata.name`         | Artifact name (required)                           |
@@ -125,12 +125,12 @@ striatum init --name severity-rubric --kind Prompt --entrypoint severity-rubric.
 striatum init --name thorough-review --kind Workflow --entrypoint review.js
 ```
 
-| Flag           | Description                                  |
-| -------------- | -------------------------------------------- |
-| `--name`       | Artifact name (required)                     |
-| `--kind`       | `Skill`, `Prompt`, or `Workflow` (required)  |
-| `--entrypoint` | Entrypoint file (required)                   |
-| `--version`    | Artifact version (default `0.1.0`)           |
+| Flag           | Description                                 |
+|----------------|---------------------------------------------|
+| `--name`       | Artifact name (required)                    |
+| `--kind`       | `Skill`, `Prompt`, or `Workflow` (required) |
+| `--entrypoint` | Entrypoint file (required)                  |
+| `--version`    | Artifact version (default `0.1.0`)          |
 
 ### validate
 
@@ -143,7 +143,7 @@ striatum validate --check-deps
 ```
 
 | Flag               | Description                                                |
-| ------------------ | ---------------------------------------------------------- |
+|--------------------|------------------------------------------------------------|
 | `-f`, `--manifest` | Path to manifest file or project directory                 |
 | `--check-deps`     | Verify all dependencies exist in their declared registries |
 
@@ -211,7 +211,7 @@ striatum pull -o ./out oci:./build:my-skill:1.0.0
 ```
 
 | Flag             | Description                        |
-| ---------------- | ---------------------------------- |
+|------------------|------------------------------------|
 | `-o`, `--output` | Output directory                   |
 | `--no-cache`     | Skip writing to the Striatum cache |
 
@@ -266,7 +266,7 @@ striatum uninstall --target claude --kind Workflow my-workflow
 ```
 
 | Flag             | Description                                                            |
-| ---------------- | ---------------------------------------------------------------------- |
+|------------------|------------------------------------------------------------------------|
 | `-t`, `--target` | Uninstall from target: `cursor` or `claude` (required)                 |
 | `-k`, `--kind`   | Artifact kind filter; required when multiple kinds share the same name |
 | `--project`      | Project path (match project-level install)                             |
@@ -282,7 +282,7 @@ striatum list --installed --project .
 ```
 
 | Flag             | Description                                                      |
-| ---------------- | ---------------------------------------------------------------- |
+|------------------|------------------------------------------------------------------|
 | `--installed`    | List installed artifacts instead of cache                        |
 | `-t`, `--target` | Filter by target (`cursor` or `claude`); only with `--installed` |
 | `--project`      | Filter by project path; only with `--installed`                  |

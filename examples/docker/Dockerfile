@@ -1,4 +1,5 @@
 # Test-runner image for the striatum examples.
+# checkov:skip=CKV_DOCKER_2: One-shot test-runner image; the process runs to completion and exits, so a HEALTHCHECK would never fire
 
 # uv 0.13.8 (digest-pinned; Dependabot's docker ecosystem keeps it current)
 FROM ghcr.io/astral-sh/uv@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
@@ -24,5 +25,7 @@ ENV PATH="/opt/striatum-examples/.venv/bin:$PATH"
 # mounted volumes (repo checkout, and especially the Docker socket, if you
 # pass one so the tests can start their registry) safer.
 RUN useradd --create-home --uid 10001 tester
-USER tester
+# Use the numeric UID so the host system can resolve file ownership without
+# the container's passwd database.
+USER 10001
 ENV HOME=/home/tester

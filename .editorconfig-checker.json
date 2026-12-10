@@ -1,0 +1,3 @@
+{
+  "Exclude": ["[a-z_]+_test\\.go$", "\\.editorconfig-checker\\.json$"]
+}
