@@ -154,3 +154,19 @@ func preparedImageFrom(m *artifact.Manifest, p *selfcontained.Prepared) (oci.Pre
 		ManifestAnnotations: map[string]string{selfcontained.MarkerKey: selfcontained.MarkerValue},
 	}, nil
 }
+
+// prepareSelfContainedImage prepares the self-contained image and returns the
+// prepared OCI image plus a cleanup func for the staging area. It captures the
+// block pack and push share after resolving the manifest.
+func prepareSelfContainedImage(ctx context.Context, m *artifact.Manifest, projectRoot string) (oci.PreparedImage, func(), error) {
+	p, err := prepareSelfContained(ctx, m, projectRoot)
+	if err != nil {
+		return oci.PreparedImage{}, nil, fmt.Errorf("prepare self-contained image: %w", err)
+	}
+	pi, err := preparedImageFrom(m, p)
+	if err != nil {
+		p.Cleanup()
+		return oci.PreparedImage{}, nil, err
+	}
+	return pi, p.Cleanup, nil
+}

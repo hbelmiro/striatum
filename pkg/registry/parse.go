@@ -104,7 +104,7 @@ func parseGitReference(ref string) (*artifact.GitDependency, error) {
 		}
 	}
 
-	gitRef := refAndPath
+	var gitRef string
 	path := ""
 	commit := ""
 	if hashIdx := strings.Index(refAndPath, "#"); hashIdx >= 0 {
@@ -114,9 +114,8 @@ func parseGitReference(ref string) (*artifact.GitDependency, error) {
 			commit = path[bangIdx+1:]
 			path = path[:bangIdx]
 		}
-	} else if bangIdx := strings.Index(refAndPath, "!"); bangIdx >= 0 {
-		gitRef = refAndPath[:bangIdx]
-		commit = refAndPath[bangIdx+1:]
+	} else {
+		gitRef, commit, _ = strings.Cut(refAndPath, "!")
 	}
 
 	url = strings.TrimSpace(url)

@@ -58,8 +58,7 @@ func credentialServerCandidates(hostport string) []string {
 		add(bare)
 	}
 
-	switch bareHost(hp) {
-	case "registry-1.docker.io":
+	if bareHost(hp) == "registry-1.docker.io" {
 		add("docker.io")
 		add("https://index.docker.io/v1/")
 	}

@@ -23,7 +23,10 @@ type OCILayoutLocator struct {
 	Tag        string
 }
 
-func (l *OCILayoutLocator) Source() string       { return "oci-layout" }
+// Source identifies the locator's source kind.
+func (l *OCILayoutLocator) Source() string { return "oci-layout" }
+
+// CanonicalRef returns the layout path and tag reference.
 func (l *OCILayoutLocator) CanonicalRef() string { return "oci:" + l.LayoutPath + ":" + l.Tag }
 
 // Registry provides Inspect and Pull operations dispatched by locator type.
@@ -60,6 +63,7 @@ type Router struct {
 
 var _ Registry = (*Router)(nil)
 
+// Inspect reads the artifact manifest for loc, dispatched by locator type.
 func (r *Router) Inspect(ctx context.Context, loc Locator) (*artifact.Manifest, error) {
 	switch l := loc.(type) {
 	case *artifact.OCIDependency:
@@ -82,6 +86,7 @@ func (r *Router) Inspect(ctx context.Context, loc Locator) (*artifact.Manifest, 
 	}
 }
 
+// Pull downloads loc's files into outputDir, dispatched by locator type.
 func (r *Router) Pull(ctx context.Context, loc Locator, outputDir string) error {
 	switch l := loc.(type) {
 	case *artifact.OCIDependency:

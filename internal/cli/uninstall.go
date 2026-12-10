@@ -137,22 +137,10 @@ func runUninstall(cmd *cobra.Command, name, target, normProject, kindFilter stri
 		}
 	}
 
-	remaining := make([]installer.InstalledEntry, 0, len(entries))
-	for _, e := range entries {
-		keep := true
-		for _, r := range toRemove {
-			if e.Name == r.Name && e.Kind == r.Kind && e.Target == r.Target && e.ProjectPath == r.ProjectPath {
-				keep = false
-				break
-			}
-		}
-		if keep {
-			remaining = append(remaining, e)
-		}
-	}
+	remaining := removeEntries(entries, toRemove)
 
 	const maxOrphanPasses = 100
-	for pass := 0; pass < maxOrphanPasses; pass++ {
+	for range maxOrphanPasses {
 		orphans := computeOrphans(remaining)
 		if len(orphans) == 0 {
 			break

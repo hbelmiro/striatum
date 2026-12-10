@@ -218,11 +218,12 @@ projects:
 
 	for i := range entries {
 		e := &entries[i]
-		if e.ProjectPath == "" && e.Name == "go-review" {
+		switch {
+		case e.ProjectPath == "" && e.Name == "go-review":
 			globalEntry = e
-		} else if e.ProjectPath == "/Users/dev/project-a" {
+		case e.ProjectPath == "/Users/dev/project-a":
 			projectAEntry = e
-		} else if e.ProjectPath == "/Users/dev/project-b" {
+		case e.ProjectPath == "/Users/dev/project-b":
 			projectBEntry = e
 		}
 	}

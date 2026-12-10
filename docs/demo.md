@@ -23,14 +23,14 @@ go build -o striatum ./cmd/striatum
 
 The `demo/` directory contains sample artifacts you can experiment with:
 
-| Artifact                                                                         | Kind   | Dependencies                                                                   | Stored in      |
-|----------------------------------------------------------------------------------|--------|--------------------------------------------------------------------------------|----------------|
-| `example-skill`                                                                  | Skill  | `example-helper-a` (OCI), `example-helper-b` (OCI), `example-prompt` (OCI)     | OCI registry   |
-| `example-helper-a`                                                               | Skill  | none                                                                           | OCI registry   |
-| `example-helper-b`                                                               | Skill  | none                                                                           | OCI registry   |
-| `example-prompt`                                                                 | Prompt | none                                                                           | OCI registry   |
-| `example-skill-git`                                                              | Skill  | `example-helper-a` (OCI), `striatum-demo-git-skill` (Git)                      | OCI registry   |
-| [`striatum-demo-git-skill`](https://github.com/hbelmiro/striatum-demo-git-skill) | Skill  | none                                                                           | Git repository |
+| Artifact                                                                         | Kind   | Dependencies                                                               | Stored in      |
+|----------------------------------------------------------------------------------|--------|----------------------------------------------------------------------------|----------------|
+| `example-skill`                                                                  | Skill  | `example-helper-a` (OCI), `example-helper-b` (OCI), `example-prompt` (OCI) | OCI registry   |
+| `example-helper-a`                                                               | Skill  | none                                                                       | OCI registry   |
+| `example-helper-b`                                                               | Skill  | none                                                                       | OCI registry   |
+| `example-prompt`                                                                 | Prompt | none                                                                       | OCI registry   |
+| `example-skill-git`                                                              | Skill  | `example-helper-a` (OCI), `striatum-demo-git-skill` (Git)                  | OCI registry   |
+| [`striatum-demo-git-skill`](https://github.com/hbelmiro/striatum-demo-git-skill) | Skill  | none                                                                       | Git repository |
 
 > **Note:** The checked-in `artifact.json` files for `example-skill` and `example-skill-git` do not include dependencies. The demo script (`scripts/demo.sh`) generates the full manifests at runtime, injecting the correct registry host and dependency declarations.
 

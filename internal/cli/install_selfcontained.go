@@ -26,22 +26,15 @@ import (
 // provenance only and are never re-resolved externally.
 func runSelfContainedInstall(cmd *cobra.Command, reference string, targetObj oras.ReadOnlyTarget, ref, suppliedDigest string, target, projectPath string, force bool) error {
 	ctx := cmd.Context()
-	digest := suppliedDigest
-	if digest == "" {
-		var err error
-		digest, err = oci.ResolveDigest(ctx, targetObj, ref)
-		if err != nil {
-			return fmt.Errorf("resolve digest: %w", err)
-		}
+	digest, err := resolveSelfContainedDigest(ctx, targetObj, ref, suppliedDigest, "resolve digest")
+	if err != nil {
+		return err
 	}
 	// Inspect by the immutable digest so the validated manifest and the
 	// extracted payload are the same image.
-	rootManifest, configBytes, err := oci.InspectWithConfig(ctx, targetObj, digest)
+	rootManifest, err := inspectSelfContainedManifest(ctx, targetObj, digest, reference)
 	if err != nil {
-		return fmt.Errorf("read artifact manifest: %w", err)
-	}
-	if !selfcontained.IsMarked(configBytes) {
-		return fmt.Errorf("reference %q does not identify a self-contained image (the tag may have moved); resolve the reference again and retry", reference)
+		return err
 	}
 	if err := artifact.Validate(rootManifest); err != nil {
 		return fmt.Errorf("invalid manifest: %w", err)
@@ -69,21 +62,14 @@ func runSelfContainedInstall(cmd *cobra.Command, reference string, targetObj ora
 		registryRef = "oci:" + repo + "@" + digest
 	}
 
-	normProject := ""
-	if projectPath != "" {
-		abs, err := filepath.Abs(projectPath)
-		if err != nil {
-			return fmt.Errorf("resolve project path %q: %w", projectPath, err)
-		}
-		normProject = abs
+	normProject, err := normalizeProjectPath(projectPath)
+	if err != nil {
+		return err
 	}
 
-	existing, err := installer.LoadInstalled()
+	existing, err := loadInstalledEntries()
 	if err != nil {
-		return fmt.Errorf("load installed: %w", err)
-	}
-	if existing == nil {
-		existing = []installer.InstalledEntry{}
+		return err
 	}
 	if v, ok := buildRequired(existing, normProject, target)["Skill|"+name]; ok && v != version && !force {
 		return fmt.Errorf("export for %s@%s conflicts with installed %s@%s (use --force to override)", name, version, name, v)
@@ -172,12 +158,9 @@ func repullSelfContainedToCache(ctx context.Context, sourceRef, exportCacheDir, 
 	if err != nil {
 		return fmt.Errorf("resolve reference %q: %w", sourceRef, err)
 	}
-	digest := suppliedDigest
-	if digest == "" {
-		digest, err = oci.ResolveDigest(ctx, targetObj, ref)
-		if err != nil {
-			return fmt.Errorf("resolve digest for %q: %w", sourceRef, err)
-		}
+	digest, err := resolveSelfContainedDigest(ctx, targetObj, ref, suppliedDigest, fmt.Sprintf("resolve digest for %q", sourceRef))
+	if err != nil {
+		return err
 	}
 	return ensureSelfContainedInCache(ctx, targetObj, digest, name, exportCacheDir, digest)
 }
@@ -193,20 +176,13 @@ func repullSelfContainedToCache(ctx context.Context, sourceRef, exportCacheDir, 
 // dependency resolution.
 func pullSelfContained(cmd *cobra.Command, targetObj oras.ReadOnlyTarget, reference, ref, suppliedDigest string, outputDir string, noCache bool) error {
 	ctx := cmd.Context()
-	digest := suppliedDigest
-	if digest == "" {
-		var err error
-		digest, err = oci.ResolveDigest(ctx, targetObj, ref)
-		if err != nil {
-			return fmt.Errorf("resolve digest: %w", err)
-		}
-	}
-	rootManifest, configBytes, err := oci.InspectWithConfig(ctx, targetObj, digest)
+	digest, err := resolveSelfContainedDigest(ctx, targetObj, ref, suppliedDigest, "resolve digest")
 	if err != nil {
-		return fmt.Errorf("read artifact manifest: %w", err)
+		return err
 	}
-	if !selfcontained.IsMarked(configBytes) {
-		return fmt.Errorf("reference %q does not identify a self-contained image (the tag may have moved); resolve the reference again and retry", reference)
+	rootManifest, err := inspectSelfContainedManifest(ctx, targetObj, digest, reference)
+	if err != nil {
+		return err
 	}
 	name := rootManifest.Metadata.Name
 	version := rootManifest.Metadata.Version
@@ -234,6 +210,33 @@ func pullSelfContained(cmd *cobra.Command, targetObj oras.ReadOnlyTarget, refere
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Pulled to", outputDir)
 	return nil
+}
+
+// resolveSelfContainedDigest resolves the immutable digest for a self-contained
+// reference: a digest supplied in the reference wins; otherwise the tag is
+// resolved a single time. errPrefix wraps the resolution error.
+func resolveSelfContainedDigest(ctx context.Context, targetObj oras.ReadOnlyTarget, ref, suppliedDigest, errPrefix string) (string, error) {
+	if suppliedDigest != "" {
+		return suppliedDigest, nil
+	}
+	digest, err := oci.ResolveDigest(ctx, targetObj, ref)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", errPrefix, err)
+	}
+	return digest, nil
+}
+
+// inspectSelfContainedManifest reads the manifest and config by the immutable
+// digest and verifies the image still carries the self-contained marker.
+func inspectSelfContainedManifest(ctx context.Context, targetObj oras.ReadOnlyTarget, digest, reference string) (*artifact.Manifest, error) {
+	rootManifest, configBytes, err := oci.InspectWithConfig(ctx, targetObj, digest)
+	if err != nil {
+		return nil, fmt.Errorf("read artifact manifest: %w", err)
+	}
+	if !selfcontained.IsMarked(configBytes) {
+		return nil, fmt.Errorf("reference %q does not identify a self-contained image (the tag may have moved); resolve the reference again and retry", reference)
+	}
+	return rootManifest, nil
 }
 
 // checkSafeNameVersion rejects manifest names and versions that could

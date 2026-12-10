@@ -1,0 +1,11 @@
+# revive configuration used by the GO_REVIVE linter.
+# Default rules, minus the two disabled below:
+# - package-comments: adds boilerplate to every tiny file without aiding readers
+# - unused-parameter: flags cobra command signatures and intentional test stubs
+severity = "default"
+
+[rule.package-comments]
+Disabled = true
+
+[rule.unused-parameter]
+Disabled = true

@@ -1,0 +1,53 @@
+# Configuration file for MegaLinter
+#
+# See all available variables at https://megalinter.io/latest/config-file/ and in
+# linters documentation
+---
+# MegaLinter Docker image flavor and version, used by mega-linter-runner and coding agents
+MEGALINTER_FLAVOR: go
+MEGALINTER_VERSION: v10
+
+# all, none, or list of linter keys
+APPLY_FIXES: none
+
+# If you use ENABLE variable, all other languages/formats/tooling-formats will
+# be disabled by default
+# ENABLE:
+
+# If you use ENABLE_LINTERS variable, all other linters will be disabled by
+# default
+# ENABLE_LINTERS:
+
+DISABLE:
+  # - COPYPASTE # Uncomment to disable checks of excessive copy-pastes
+  - SPELL # Comment to enable checks of spelling mistakes
+
+SHOW_ELAPSED_TIME: true
+
+# zizmor online audits query GitHub as anonymous git and rate-limit (401) in
+# CI; the repo's actions are SHA-pinned, so offline audits still catch real
+# pinning regressions.
+ACTION_ZIZMOR_ARGUMENTS: --no-online-audits
+
+# The MegaLinter workflow job runs with contents: read (APPLY_FIXES is none),
+# so it can not post PR comments.
+GITHUB_COMMENT_REPORTER: false
+
+# Uncomment if you want MegaLinter to detect errors but not block CI to pass
+# DISABLE_ERRORS: true
+
+# Linters run by native mode (without Docker). CI keeps running every active linter
+NATIVE_LINTERS:
+  - ACTION_ACTIONLINT
+  - ACTION_ZIZMOR
+  - BASH_EXEC
+  - BASH_SHELLCHECK
+  - BASH_SHFMT
+  - DOCKERFILE_HADOLINT
+  - GO_REVIVE
+  - JSON_JSONLINT
+  - JSON_PRETTIER
+  - MARKDOWN_MARKDOWNLINT
+  - MARKDOWN_MARKDOWN_TABLE_FORMATTER
+  - YAML_PRETTIER
+  - YAML_YAMLLINT

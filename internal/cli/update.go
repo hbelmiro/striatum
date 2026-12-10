@@ -20,9 +20,7 @@ func newUpdateCmd() *cobra.Command {
 		Long: `Checks the OCI registry for newer versions of installed artifacts and
 upgrades them in place. Without arguments, updates all installed artifacts.
 With arguments, updates only the named artifacts.`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runUpdate(cmd, args)
-		},
+		RunE: runUpdate,
 	}
 	cmd.Flags().Bool("check", false, "List outdated artifacts without installing")
 	cmd.Flags().StringP("target", "t", "", "Filter by install target (cursor, claude, or codex)")

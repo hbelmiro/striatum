@@ -4,11 +4,11 @@ This example shows a Skill that depends on two other Skills published as OCI ima
 
 ## Layout
 
-| Directory | Kind | Role |
-| --- | --- | --- |
+| Directory          | Kind  | Role                                 |
+|--------------------|-------|--------------------------------------|
 | `greeting-styles/` | Skill | Standalone helper pushed as an image |
-| `greeting-tone/` | Skill | Standalone helper pushed as an image |
-| `greeter/` | Skill | Root skill with two OCI dependencies |
+| `greeting-tone/`   | Skill | Standalone helper pushed as an image |
+| `greeter/`         | Skill | Root skill with two OCI dependencies |
 
 ## Push the dependencies first
 

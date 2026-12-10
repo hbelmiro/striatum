@@ -62,7 +62,7 @@ done
 SKILL_DIR="$TMPROOT/example-skill"
 mkdir -p "$SKILL_DIR"
 cp "$DEMO_DIR/example-skill/SKILL.md" "$SKILL_DIR/"
-cat > "$SKILL_DIR/artifact.json" <<EOF
+cat >"$SKILL_DIR/artifact.json" <<EOF
 {
   "apiVersion": "striatum.dev/v1alpha2",
   "kind": "Skill",
@@ -104,7 +104,7 @@ SKILL_GIT_DIR="$TMPROOT/example-skill-git"
 mkdir -p "$SKILL_GIT_DIR"
 cp "$DEMO_DIR/example-skill-git/SKILL.md" "$SKILL_GIT_DIR/"
 
-cat > "$SKILL_GIT_DIR/artifact.json" <<EOF
+cat >"$SKILL_GIT_DIR/artifact.json" <<EOF
 {
   "apiVersion": "striatum.dev/v1alpha2",
   "kind": "Skill",

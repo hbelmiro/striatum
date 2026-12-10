@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 
-	"github.com/hbelmiro/striatum/pkg/artifact"
 	"github.com/hbelmiro/striatum/pkg/oci"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
@@ -24,31 +23,17 @@ The default output is human-facing and may change between releases; it is not a 
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			reference := args[0]
-			manifestPath, projectRoot, err := resolveManifestAndProjectRoot(manifestFlag)
+			m, projectRoot, err := loadValidatedManifest(manifestFlag)
 			if err != nil {
 				return err
 			}
-			m, err := artifact.Load(manifestPath)
-			if err != nil {
-				return fmt.Errorf("load manifest: %w", err)
-			}
-			if err := artifact.Validate(m); err != nil {
-				return fmt.Errorf("invalid manifest: %w", err)
-			}
-			if err := artifact.ValidateLocal(m, projectRoot); err != nil {
-				return fmt.Errorf("validate local files: %w", err)
-			}
 			var desc ocispec.Descriptor
 			if selfContained {
-				p, err := prepareSelfContained(cmd.Context(), m, projectRoot)
-				if err != nil {
-					return fmt.Errorf("prepare self-contained image: %w", err)
-				}
-				defer p.Cleanup()
-				pi, err := preparedImageFrom(m, p)
+				pi, cleanup, err := prepareSelfContainedImage(cmd.Context(), m, projectRoot)
 				if err != nil {
 					return err
 				}
+				defer cleanup()
 				desc, err = oci.PushPrepared(cmd.Context(), pi, reference)
 				if err != nil {
 					return fmt.Errorf("push self-contained image: %w", err)

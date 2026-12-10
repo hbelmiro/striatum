@@ -8,7 +8,6 @@ import (
 
 	"github.com/hbelmiro/striatum/pkg/artifact"
 	"github.com/hbelmiro/striatum/pkg/oci"
-	"github.com/hbelmiro/striatum/pkg/registry"
 	gitbackend "github.com/hbelmiro/striatum/pkg/registry/git"
 	"github.com/hbelmiro/striatum/pkg/selfcontained"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -98,13 +97,9 @@ func printSelfContainedSection(cmd *cobra.Command, target oras.ReadOnlyTarget, o
 }
 
 func inspectGit(cmd *cobra.Command, reference string) error {
-	loc, err := registry.ParseReference(reference)
+	gitDep, err := parseGitDependency(reference)
 	if err != nil {
-		return fmt.Errorf("parse git reference: %w", err)
-	}
-	gitDep, ok := loc.(*artifact.GitDependency)
-	if !ok {
-		return fmt.Errorf("expected git dependency from %q", reference)
+		return err
 	}
 	backend := &gitbackend.Backend{}
 	commit, err := backend.ResolveCommit(cmd.Context(), gitDep)

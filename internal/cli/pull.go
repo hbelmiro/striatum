@@ -64,11 +64,7 @@ By default, artifacts are also stored under the Striatum cache (STRIATUM_HOME or
 
 			var resolved []resolver.ResolvedArtifact
 			if len(rootManifest.Dependencies) == 0 {
-				resolved = []resolver.ResolvedArtifact{{
-					Name:     rootManifest.Metadata.Name,
-					Version:  rootManifest.Metadata.Version,
-					Manifest: rootManifest,
-				}}
+				resolved = rootAsResolved(rootManifest)
 			} else {
 				fetcher := NewRemoteFetcher()
 				if !noCache {

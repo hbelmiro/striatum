@@ -72,15 +72,11 @@ Use --self-contained to bundle the root Skill with its complete Skill and Prompt
 // runPackSelfContained prepares the self-contained image and writes it as an OCI
 // Image Layout, tagged name:version like an ordinary pack.
 func runPackSelfContained(cmd *cobra.Command, m *artifact.Manifest, projectRoot, layoutPath string) error {
-	p, err := prepareSelfContained(cmd.Context(), m, projectRoot)
-	if err != nil {
-		return fmt.Errorf("prepare self-contained image: %w", err)
-	}
-	defer p.Cleanup()
-	pi, err := preparedImageFrom(m, p)
+	pi, cleanup, err := prepareSelfContainedImage(cmd.Context(), m, projectRoot)
 	if err != nil {
 		return err
 	}
+	defer cleanup()
 	tag := m.Metadata.Name + ":" + m.Metadata.Version
 	if _, err := oci.PackPreparedToLayout(cmd.Context(), pi, layoutPath, tag); err != nil {
 		return fmt.Errorf("pack self-contained image: %w", err)

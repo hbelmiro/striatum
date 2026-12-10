@@ -39,3 +39,7 @@ go.work.sum
 
 # striatum examples uv environment
 examples/docker/.venv/
+
+megalinter-reports/
+/report/
+*.megalinter-setup.bak
