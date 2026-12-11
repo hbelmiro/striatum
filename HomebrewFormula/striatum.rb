@@ -5,21 +5,21 @@
 class Striatum < Formula
   desc "OCI-native CLI for packaging and distributing AI artifacts"
   homepage "https://github.com/hbelmiro/striatum"
-  version "2026.8.0"
+  version "2026.9.0"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/hbelmiro/striatum/releases/download/v2026.8.0/striatum_2026.8.0_darwin_amd64.tar.gz"
-      sha256 "e50397e021efe414fc436a7677a2f308359eb384dbac60ec9a0910e2fd9afb59"
+      url "https://github.com/hbelmiro/striatum/releases/download/v2026.9.0/striatum_2026.9.0_darwin_amd64.tar.gz"
+      sha256 "d5cca31800c5fdd35e0dfba8f89ce4f023a6de162c8858042bbe96c034f67591"
 
       define_method(:install) do
         bin.install "striatum"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/hbelmiro/striatum/releases/download/v2026.8.0/striatum_2026.8.0_darwin_arm64.tar.gz"
-      sha256 "f5579ee2165863ea4e9392bc5f1e062821b66089256f38fed9ff2c32e82a191c"
+      url "https://github.com/hbelmiro/striatum/releases/download/v2026.9.0/striatum_2026.9.0_darwin_arm64.tar.gz"
+      sha256 "66d3657019ac387a958b877f1eba4a204a441e9d73146db6a56347a94340f85d"
 
       define_method(:install) do
         bin.install "striatum"
@@ -29,15 +29,15 @@ class Striatum < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/hbelmiro/striatum/releases/download/v2026.8.0/striatum_2026.8.0_linux_amd64.tar.gz"
-      sha256 "00dfc98eafafb90292d8d2bf96bfb79ae2251b526128822a417fae7ff250e419"
+      url "https://github.com/hbelmiro/striatum/releases/download/v2026.9.0/striatum_2026.9.0_linux_amd64.tar.gz"
+      sha256 "b4100fc0ebf24275b9c2de759bb6b3f73693b0f1e873c1c338cf26855b617718"
       define_method(:install) do
         bin.install "striatum"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/hbelmiro/striatum/releases/download/v2026.8.0/striatum_2026.8.0_linux_arm64.tar.gz"
-      sha256 "453daa8b20f630be3d5bbe8cfff549fe03240052b38c5f53fd7a84210ed0593b"
+      url "https://github.com/hbelmiro/striatum/releases/download/v2026.9.0/striatum_2026.9.0_linux_arm64.tar.gz"
+      sha256 "bdfc256e6608afe20deb4f58ff529d63fe518b30f88bceb7193147125f4ed835"
       define_method(:install) do
         bin.install "striatum"
       end
