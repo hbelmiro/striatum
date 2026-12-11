@@ -1,9 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/fnv"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,7 +32,7 @@ func newInstallCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "install",
 		Short:   "Pull and install an artifact into the appropriate target directory",
-		Long:    "Resolves the artifact and dependencies, copies them to the install target. The artifact kind is auto-detected from the manifest. Requires --target (cursor, claude, or codex). Use --project for project-level install. Accepts a local directory path, OCI layout (oci:/path:tag, or oci:/path@sha256:... for the digest-only form), registry reference (including the digest-only host/repo/name@sha256:... form), git: reference, or GitHub web URL (tree or blob path). For git: references whose path has no artifact.json, --kind selects the artifact kind when it cannot be inferred (a SKILL.md file infers Skill).",
+		Long:    "Resolves the artifact and dependencies, copies them to the install target. The artifact kind is auto-detected from the manifest. Requires --target (cursor, claude, or codex). Use --project for project-level install. Accepts a local directory path, OCI layout (oci:/path:tag, or oci:/path@sha256:... for the digest-only form), registry reference (including the digest-only host/repo/name@sha256:... form), git: reference, or GitHub web URL (tree or blob path). For git: references or local directories without artifact.json, --kind selects the artifact kind when it cannot be inferred (a SKILL.md file infers Skill).",
 		Example: "  striatum install --target claude localhost:5000/artifacts/my-skill:1.0.0\n  striatum install --target claude oci:/path/to/layout:my-skill:1.0.0\n  striatum install --target claude .\n  striatum install --target claude --kind Skill git:https://github.com/org/skills.git@main#skills/my-skill",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -47,7 +53,7 @@ func newInstallCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&target, "target", "t", "", "Install target: cursor, claude, or codex (required)")
 	cmd.Flags().StringVar(&projectPath, "project", "", "Project path for project-level install (e.g. .)")
-	cmd.Flags().StringVar(&kind, "kind", "", "Artifact kind for manifestless git: references when inference fails (Skill, Prompt, or Workflow)")
+	cmd.Flags().StringVar(&kind, "kind", "", "Artifact kind for manifestless installs when inference fails (Skill, Prompt, or Workflow for git: references; local directories support Skill only, since only Skill has an inferable entrypoint)")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite conflicting versions")
 	cmd.Flags().BoolVar(&reinstallAll, "reinstall-all", false, "Replay all entries from install DB")
 	cmd.Flags().BoolVar(&allExistingProjects, "all-existing-projects", false, "Install Memory artifacts to all existing Claude Code project directories")
@@ -270,11 +276,7 @@ func isLocalDirRef(reference string) bool {
 		return false
 	}
 	info, err := os.Stat(abs)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	_, err = os.Stat(filepath.Join(abs, "artifact.json"))
-	return err == nil
+	return err == nil && info.IsDir()
 }
 
 // normalizeInstallReference converts GitHub web URLs (tree/blob paths) to
@@ -289,12 +291,7 @@ func normalizeInstallReference(reference string) string {
 func runInstall(cmd *cobra.Command, reference, target, projectPath string, force, allExistingProjects bool, kind string) error {
 	reference = normalizeInstallReference(reference)
 	if isLocalDirRef(reference) {
-		return runLocalInstall(cmd, reference, target, projectPath, force, allExistingProjects)
-	}
-	if abs, err := filepath.Abs(reference); err == nil {
-		if info, err := os.Stat(abs); err == nil && info.IsDir() {
-			return fmt.Errorf("directory %q exists but does not contain artifact.json", reference)
-		}
+		return runLocalInstall(cmd, reference, target, projectPath, force, allExistingProjects, kind)
 	}
 
 	ctx := cmd.Context()
@@ -453,15 +450,20 @@ func runInstall(cmd *cobra.Command, reference, target, projectPath string, force
 	return installResolvedArtifacts(cmd, resolved, rootManifest, target, projectPath, rootSourceRef, force, allExistingProjects)
 }
 
-func runLocalInstall(cmd *cobra.Command, reference, target, projectPath string, force, allExistingProjects bool) error {
+func runLocalInstall(cmd *cobra.Command, reference, target, projectPath string, force, allExistingProjects bool, kind string) error {
 	absPath, err := filepath.Abs(reference)
 	if err != nil {
 		return fmt.Errorf("resolve local path %q: %w", reference, err)
 	}
+	// Install the real directory regardless of symlinked path, so name
+	// (basename) and version (path hash) are stable across path aliases.
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	}
 
-	rootManifest, err := artifact.Load(filepath.Join(absPath, "artifact.json"))
+	rootManifest, err := loadOrSynthesizeLocalManifest(cmd.Context(), absPath, kind)
 	if err != nil {
-		return fmt.Errorf("load manifest: %w", err)
+		return err
 	}
 	if err := artifact.Validate(rootManifest); err != nil {
 		return fmt.Errorf("invalid manifest: %w", err)
@@ -506,7 +508,7 @@ func runLocalInstall(cmd *cobra.Command, reference, target, projectPath string, 
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return fmt.Errorf("create cache dir: %w", err)
 	}
-	if err := copyLocalToCache(absPath, cacheDir, rootManifest.Spec.Files); err != nil {
+	if err := copyLocalToCache(absPath, cacheDir, rootManifest); err != nil {
 		_ = os.RemoveAll(cacheDir)
 		return fmt.Errorf("cache local artifact: %w", err)
 	}
@@ -537,7 +539,187 @@ func runLocalInstall(cmd *cobra.Command, reference, target, projectPath string, 
 	return installResolvedArtifacts(cmd, resolved, rootManifest, target, projectPath, "", force, allExistingProjects)
 }
 
-func copyLocalToCache(srcDir, cacheDir string, files []string) error {
+// loadOrSynthesizeLocalManifest loads artifact.json from the local directory,
+// or synthesizes a manifest for manifestless directories (kind inferred from
+// SKILL.md or taken from --kind, name from the directory basename, version
+// from localVersionFor since no commit exists to pin).
+func loadOrSynthesizeLocalManifest(ctx context.Context, absPath, kind string) (*artifact.Manifest, error) {
+	manifestPath := filepath.Join(absPath, "artifact.json")
+	if _, err := os.Stat(manifestPath); err == nil {
+		m, err := artifact.Load(manifestPath)
+		if err != nil {
+			return nil, fmt.Errorf("load manifest: %w", err)
+		}
+		return m, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat manifest: %w", err)
+	}
+
+	files, err := collectLocalFiles(ctx, absPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no files found under %q", absPath)
+	}
+	m, err := artifact.SynthesizeManifest(kind, filepath.Base(absPath), localVersionFor(absPath), "", files)
+	if err != nil {
+		return nil, fmt.Errorf("directory %q: %w", absPath, err)
+	}
+	return m, nil
+}
+
+// localVersionFor derives a stable version for a manifestless local
+// directory. The resolved path hash keeps two different directories that
+// share a basename from colliding in the cache, while re-installing the
+// same directory reuses the same version regardless of whether it was
+// reached through a symlinked path.
+func localVersionFor(absPath string) string {
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(absPath))
+	return fmt.Sprintf("local-%08x", h.Sum32())
+}
+
+// collectLocalFiles lists files under dir as slash-relative paths. Inside a
+// git repository it mirrors the git install path: tracked plus untracked
+// non-ignored files (git ls-files), so ignored environment dirs (.venv,
+// caches) stay out of the artifact; if git runs successfully but nothing is
+// installable, that is an error rather than a fallback to walking (which
+// would ignore .gitignore). When git cannot run (missing binary, not a
+// repository, timeout) it walks the directory, skipping .git dirs and
+// symlinked directories.
+func collectLocalFiles(ctx context.Context, dir string) ([]string, error) {
+	if files, ran, err := gitListFiles(ctx, dir); err != nil {
+		return nil, err
+	} else if ran {
+		if len(files) == 0 {
+			return nil, fmt.Errorf("no installable files under %q (git reports only ignored or deleted files)", dir)
+		}
+		return files, nil
+	}
+	return walkLocalFiles(dir)
+}
+
+// gitListTimeout bounds a single git ls-files call; a package-level var so
+// tests can run the timeout branch quickly.
+var gitListTimeout = 10 * time.Second
+
+func gitListFiles(ctx context.Context, dir string) (files []string, ran bool, err error) {
+	if _, lookErr := exec.LookPath("git"); lookErr != nil {
+		// No git binary: fall back to walking.
+		return nil, false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, gitListTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	// Pin the locale so the "not a git repository" fallback detection does not
+	// depend on git's localization, and strip inherited locale and GIT_* vars:
+	// with duplicate keys, getenv returns the first occurrence, so a plain
+	// append would keep the inherited locale; an exported GIT_DIR/GIT_WORK_TREE
+	// would make ls-files run against a foreign repository.
+	env := os.Environ()
+	filtered := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LC_ALL=") || strings.HasPrefix(kv, "LC_MESSAGES=") ||
+			strings.HasPrefix(kv, "GIT_") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	cmd.Env = append(filtered, "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, fmt.Errorf("git ls-files: timed out after %s", gitListTimeout)
+		}
+		// Outside any repository is expected for plain directories: fall back
+		// to walking. Any other git failure (e.g. dubious ownership) must
+		// surface, or a walk that ignores .gitignore would silently bundle
+		// environment dirs into the artifact.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.Stderr != nil &&
+			bytes.Contains(exitErr.Stderr, []byte("not a git repository")) {
+			return nil, false, nil
+		}
+		stderr := "git failed"
+		if errors.As(err, &exitErr) && exitErr.Stderr != nil {
+			stderr = string(bytes.TrimSpace(exitErr.Stderr))
+		}
+		return nil, false, fmt.Errorf("git ls-files: %s", stderr)
+	}
+	for name := range strings.SplitSeq(strings.TrimRight(string(out), "\x00"), "\x00") {
+		if name == "" {
+			continue
+		}
+		// ls-files --cached lists index entries: drop files deleted from the
+		// working tree and submodule gitlinks so the manifest never references
+		// missing or non-regular files. Other stat failures must surface, not
+		// silently drop a valid tracked file.
+		info, statErr := os.Stat(filepath.Join(dir, filepath.FromSlash(name)))
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return nil, false, fmt.Errorf("stat %q: %w", name, statErr)
+		}
+		if info.IsDir() {
+			continue
+		}
+		files = append(files, filepath.ToSlash(name))
+	}
+	sort.Strings(files)
+	return files, true, nil
+}
+
+func walkLocalFiles(dir string) ([]string, error) {
+	// WalkDir does not follow a symlinked root; resolve it so a directory
+	// installed through a symlinked path lists the real contents.
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// .git can be a worktree pointer file as well as a directory: never
+		// ship either flavor.
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		// A symlink to a directory is not a copyable file; skip it instead of
+		// failing the copy later with "is a directory". Broken symlinks are
+		// environment noise; skip them too.
+		if d.Type()&fs.ModeSymlink != 0 {
+			info, statErr := os.Stat(path)
+			if statErr != nil || info.IsDir() {
+				return nil
+			}
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk %q: %w", dir, err)
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
+func copyLocalToCache(srcDir, cacheDir string, m *artifact.Manifest) error {
 	realSrcDir, err := filepath.EvalSymlinks(srcDir)
 	if err != nil {
 		return fmt.Errorf("resolve source dir: %w", err)
@@ -545,26 +727,40 @@ func copyLocalToCache(srcDir, cacheDir string, files []string) error {
 	srcPrefix := realSrcDir + string(filepath.Separator)
 
 	manifestSrc := filepath.Join(srcDir, "artifact.json")
-	realManifest, err := filepath.EvalSymlinks(manifestSrc)
-	if err != nil {
-		return fmt.Errorf("resolve artifact.json: %w", err)
-	}
-	if realManifest != realSrcDir && !strings.HasPrefix(realManifest, srcPrefix) {
-		return fmt.Errorf("artifact.json resolves outside artifact directory via symlink")
-	}
-	data, err := os.ReadFile(manifestSrc)
-	if err != nil {
-		return fmt.Errorf("read artifact.json: %w", err)
-	}
-	manifestInfo, err := os.Stat(manifestSrc)
-	if err != nil {
-		return fmt.Errorf("stat artifact.json: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(cacheDir, "artifact.json"), data, manifestInfo.Mode()); err != nil {
-		return fmt.Errorf("write artifact.json: %w", err)
+	if _, statErr := os.Stat(manifestSrc); statErr == nil {
+		realManifest, err := filepath.EvalSymlinks(manifestSrc)
+		if err != nil {
+			return fmt.Errorf("resolve artifact.json: %w", err)
+		}
+		if realManifest != realSrcDir && !strings.HasPrefix(realManifest, srcPrefix) {
+			return fmt.Errorf("artifact.json resolves outside artifact directory via symlink")
+		}
+		data, err := os.ReadFile(manifestSrc)
+		if err != nil {
+			return fmt.Errorf("read artifact.json: %w", err)
+		}
+		manifestInfo, err := os.Stat(manifestSrc)
+		if err != nil {
+			return fmt.Errorf("stat artifact.json: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(cacheDir, "artifact.json"), data, manifestInfo.Mode()); err != nil {
+			return fmt.Errorf("write artifact.json: %w", err)
+		}
+	} else if errors.Is(statErr, os.ErrNotExist) {
+		// Manifestless source: persist the synthesized manifest so the cache
+		// entry stays self-describing for reinstall/uninstall.
+		data, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			return fmt.Errorf("serialize synthesized manifest: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(cacheDir, "artifact.json"), data, 0o644); err != nil {
+			return fmt.Errorf("write artifact.json: %w", err)
+		}
+	} else {
+		return fmt.Errorf("stat artifact.json: %w", statErr)
 	}
 
-	for _, f := range files {
+	for _, f := range m.Spec.Files {
 		src := filepath.Join(srcDir, filepath.FromSlash(f))
 		realSrc, err := filepath.EvalSymlinks(src)
 		if err != nil {

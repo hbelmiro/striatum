@@ -283,23 +283,6 @@ func synthesizeManifest(tree *object.Tree, dep *artifact.GitDependency, resolved
 		}
 	}
 
-	kind := dep.Kind
-	if kind == "" {
-		if slices.Contains(files, "SKILL.md") {
-			kind = "Skill"
-		} else {
-			return nil, fmt.Errorf("manifestless git dependency: kind is required when no artifact.json is present and cannot be inferred (pass --kind or use a path containing SKILL.md)")
-		}
-	}
-
-	entrypoint := dep.Entrypoint
-	if entrypoint == "" && kind == "Skill" && slices.Contains(files, "SKILL.md") {
-		entrypoint = "SKILL.md"
-	}
-	if entrypoint == "" {
-		return nil, fmt.Errorf("manifestless git dependency: entrypoint is required when no artifact.json is present and cannot be inferred")
-	}
-
 	name := dep.Name
 	if name == "" {
 		if dep.Path != "" {
@@ -317,22 +300,11 @@ func synthesizeManifest(tree *object.Tree, dep *artifact.GitDependency, resolved
 		version = shortCommit(resolvedCommit)
 	}
 
-	if !slices.Contains(files, entrypoint) {
-		return nil, fmt.Errorf("manifestless git dependency: entrypoint %q not found among files", entrypoint)
+	m, err := artifact.SynthesizeManifest(dep.Kind, name, version, dep.Entrypoint, files)
+	if err != nil {
+		return nil, fmt.Errorf("manifestless git dependency: %w", err)
 	}
-
-	return &artifact.Manifest{
-		APIVersion: artifact.SupportedAPIVersion,
-		Kind:       kind,
-		Metadata: artifact.Metadata{
-			Name:    name,
-			Version: version,
-		},
-		Spec: artifact.Spec{
-			Entrypoint: entrypoint,
-			Files:      files,
-		},
-	}, nil
+	return m, nil
 }
 
 // repoBasename derives an artifact name from a Git URL, e.g.
