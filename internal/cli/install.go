@@ -629,19 +629,23 @@ func gitListFiles(ctx context.Context, dir string) (files []string, ran bool, er
 		}
 		filtered = append(filtered, kv)
 	}
-	cmd.Env = append(filtered, "LC_ALL=C")
+	filtered = append(filtered, "LC_ALL=C")
+	cmd.Env = filtered
 	out, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, false, fmt.Errorf("git ls-files: timed out after %s", gitListTimeout)
 		}
 		// Outside any repository is expected for plain directories: fall back
-		// to walking. Any other git failure (e.g. dubious ownership) must
-		// surface, or a walk that ignores .gitignore would silently bundle
-		// environment dirs into the artifact.
+		// to walking. An unusable repo (broken .git gitfile) is equally
+		// non-repo for our purposes. Any other git failure (e.g. dubious
+		// ownership) must surface, or a walk that ignores .gitignore would
+		// silently bundle environment dirs into the artifact.
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.Stderr != nil &&
-			bytes.Contains(exitErr.Stderr, []byte("not a git repository")) {
+			(bytes.Contains(exitErr.Stderr, []byte("not a git repository")) ||
+				bytes.Contains(exitErr.Stderr, []byte("does not point to a valid repository")) ||
+				bytes.Contains(exitErr.Stderr, []byte("invalid gitfile format"))) {
 			return nil, false, nil
 		}
 		stderr := "git failed"
