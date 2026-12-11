@@ -234,6 +234,13 @@ Git references can point at repos without an `artifact.json`. When the path cont
 
 GitHub web URLs work too: a `tree` URL installs the directory at that path, and a `blob` URL installs the directory containing the file. Web URLs need a ref without slashes (a plain branch or tag name); for slash-containing refs like `feature/x`, use the `git:` form with a fully-qualified ref.
 
+The same manifestless support applies to local directories, whether or not they are inside a git repository. A `SKILL.md` infers kind Skill and becomes the entrypoint, and `--kind` sets the kind when it cannot be inferred. Unlike a remote `git:` reference, which installs the commit's tree (committed files only), a local directory installs its current on-disk state: uncommitted new files are included. The name comes from the directory basename (symlinked paths resolve to the real directory first), and the version is `local-<hash of the resolved path>` so two different directories that share a basename do not collide: installing the second one requires `--force`, while re-installing the same directory never does. When the directory is inside a git repository, only tracked and untracked non-ignored files are installed (so `.venv` and cache directories stay out); otherwise the whole directory is installed except `.git` and broken or directory symlinks. A synthesized `artifact.json` is written into the cache entry, so `uninstall` and the install database work exactly as for manifest installs.
+
+```bash
+striatum install --target claude ../my-skill
+striatum install --target claude --project . ../my-skill
+```
+
 ```bash
 striatum install --target claude quay.io/my-org/my-skill:1.0.0
 striatum install --target cursor quay.io/my-org/my-skill:1.0.0
@@ -248,13 +255,13 @@ Digest-only references (`registry/repository@sha256:...`, e.g. the output of `pu
 
 Installing an exported image (see [Self-contained images](#self-contained-images)) pulls the bundled dependency closure as one unit: dependencies are not re-resolved from their original sources, the payload is cached under the isolated `~/.striatum/cache/self-contained/` directory (never mixed with ordinary cache entries), and `--reinstall-all` re-pulls it by its immutable digest reference even if the original tag has moved.
 
-| Flag              | Description                                                     |
-|-------------------|-----------------------------------------------------------------|
-| `-t`, `--target`  | Install target: `cursor` or `claude` (required)                 |
-| `--project`       | Project path for project-level install                          |
-| `--kind`          | Artifact kind for manifestless `git:` refs when inference fails |
-| `--force`         | Overwrite conflicting versions                                  |
-| `--reinstall-all` | Replay all entries from the install database                    |
+| Flag              | Description                                                                          |
+|-------------------|--------------------------------------------------------------------------------------|
+| `-t`, `--target`  | Install target: `cursor`, `claude`, or `codex` (required)                            |
+| `--project`       | Project path for project-level install                                               |
+| `--kind`          | Artifact kind for manifestless `git:` refs or local directories when inference fails |
+| `--force`         | Overwrite conflicting versions                                                       |
+| `--reinstall-all` | Replay all entries from the install database                                         |
 
 ### uninstall
 

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hbelmiro/striatum/pkg/artifact"
 	"github.com/hbelmiro/striatum/pkg/installer"
@@ -930,6 +931,836 @@ func TestInstall_LocalDir_DotReference(t *testing.T) {
 	}
 }
 
+func TestInstall_LocalDir_ManifestlessSkill(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.MkdirAll(filepath.Join(skillDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Triage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "scripts", "triage.py"), []byte("print('triage')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install manifestless local dir: %v", err)
+	}
+	if !strings.Contains(out.String(), "Installed") {
+		t.Errorf("expected Installed in output, got %q", out.String())
+	}
+	name := filepath.Base(skillDir)
+	installed := filepath.Join(home, ".claude", "skills", name)
+	data, err := os.ReadFile(filepath.Join(installed, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("SKILL.md not installed: %v", err)
+	}
+	if string(data) != "# Triage" {
+		t.Errorf("unexpected SKILL.md content: %q", string(data))
+	}
+	if _, err := os.Stat(filepath.Join(installed, "scripts", "triage.py")); err != nil {
+		t.Errorf("scripts/triage.py not installed: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessKindWithoutEntrypoint(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(skillDir, "notes.md"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", "--kind", "Skill", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error: Skill kind without SKILL.md has no inferable entrypoint")
+	}
+	if !strings.Contains(err.Error(), "entrypoint is required") {
+		t.Errorf("error should mention entrypoint is required, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessNoKind(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(skillDir, "notes.md"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error for manifestless dir without kind")
+	}
+	if !strings.Contains(err.Error(), "kind is required") {
+		t.Errorf("error should mention kind is required, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessGitRepoRespectsGitignore(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	for _, args := range [][]string{
+		{"init", "--quiet"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "test"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", skillDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", args[0], err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Repo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, ".gitignore"), []byte(".venv\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skillDir, ".venv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink in an ignored dir: must not be walked or copied.
+	if err := os.Symlink("/bin/sh", filepath.Join(skillDir, ".venv", "sh")); err != nil {
+		t.Fatal(err)
+	}
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install manifestless git repo dir: %v", err)
+	}
+	name := filepath.Base(skillDir)
+	installed := filepath.Join(home, ".claude", "skills", name)
+	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installed, ".venv")); !os.IsNotExist(err) {
+		t.Errorf("ignored .venv must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessDeletedTrackedFile(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Repo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "extra.md"), []byte("extra"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "-C", skillDir, "init", "--quiet")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	cmd = exec.Command("git", "-C", skillDir, "add", "-A")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	// Tracked file deleted from working tree, deletion not committed.
+	if err := os.Remove(filepath.Join(skillDir, "extra.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with deleted tracked file: %v", err)
+	}
+	name := filepath.Base(skillDir)
+	installed := filepath.Join(home, ".claude", "skills", name)
+	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installed, "extra.md")); !os.IsNotExist(err) {
+		t.Errorf("deleted tracked file must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessAllFilesIgnored(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Repo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "-C", skillDir, "init", "--quiet")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, ".gitignore"), []byte("SKILL.md\n.gitignore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error when all repo files are gitignored")
+	}
+	if !strings.Contains(err.Error(), "no installable files") {
+		t.Errorf("error should mention no installable files, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessNoGitWalkFallback(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install without git binary: %v", err)
+	}
+	name := filepath.Base(skillDir)
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", name, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessWalkSkipsSymlinkedDir(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Linked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkTarget := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linkTarget, "junk.txt"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, filepath.Join(skillDir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with symlinked dir: %v", err)
+	}
+	installed := filepath.Join(home, ".claude", "skills", "skill")
+	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installed, "linked")); !os.IsNotExist(err) {
+		t.Errorf("symlinked dir must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessGitFailureSurfaces(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shadow git with a script that fails with an error other than
+	// "not a git repository" (e.g. dubious ownership, timeout kill). Must not
+	// silently fall back to the gitignore-ignoring walk.
+	fakeBin := t.TempDir()
+	script := "#!/bin/sh\nexec >&2; echo 'fatal: detected dubious ownership in repository'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin)
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected git failure to surface, got silent fallback")
+	}
+	if !strings.Contains(err.Error(), "dubious ownership") {
+		t.Errorf("error should surface git's stderr, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessSymlinkedInstallPathSameVersion(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "real-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Real"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "linked-skill")
+	if err := os.Symlink(skillDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install real path: %v", err)
+	}
+	// Same directory installed via a symlinked path must resolve to the same
+	// version: reinstall, not conflict requiring --force.
+	root = NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", linkPath})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("reinstall via symlinked path: %v", err)
+	}
+
+	skillCache := filepath.Join(home, "cache", "Skill")
+	entries, err := os.ReadDir(skillCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var versions []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "real-skill@") {
+			versions = append(versions, e.Name())
+		}
+	}
+	if len(versions) != 1 {
+		t.Errorf("expected 1 cache version (same dir, resolved path), got %d: %v", len(versions), versions)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessWalkSkipsGitFile(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Worktree"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Worktree-style .git pointer file (not a directory).
+	if err := os.WriteFile(filepath.Join(skillDir, ".git"), []byte("gitdir: /somewhere/main/.git/worktrees/w"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with .git pointer file: %v", err)
+	}
+	installed := filepath.Join(home, ".claude", "skills", "skill")
+	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installed, ".git")); !os.IsNotExist(err) {
+		t.Errorf(".git pointer file must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessWalkSkipsBrokenSymlink(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "missing-target"), filepath.Join(skillDir, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with broken symlink: %v", err)
+	}
+	installed := filepath.Join(home, ".claude", "skills", "skill")
+	if _, err := os.Stat(filepath.Join(installed, "dangling")); !os.IsNotExist(err) {
+		t.Errorf("broken symlink must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessSymlinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(skillDir, "secret.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error for symlink escaping artifact dir")
+	}
+	if !strings.Contains(err.Error(), "resolves outside artifact directory") {
+		t.Errorf("error should mention symlink escape, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessSameBasenameNoCacheCollision(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	for _, sub := range []string{"a", "b"} {
+		parent := filepath.Join(dir, sub)
+		if err := os.MkdirAll(filepath.Join(parent, "translator"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parent, "translator", "SKILL.md"), []byte("# "+sub), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// First install succeeds.
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", filepath.Join(dir, "a", "translator")})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install a/translator: %v", err)
+	}
+
+	// Distinct dir, same basename: distinct version, so the conflict guard
+	// rejects the silent clobber and requires --force.
+	root = NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", filepath.Join(dir, "b", "translator")})
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), "conflicts with installed") {
+		t.Fatalf("want conflict error for same-basename dir, got: %v", err)
+	}
+
+	// Forced overwrite of a distinct same-basename dir still works...
+	root = NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", "--force", filepath.Join(dir, "b", "translator")})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install b/translator with --force: %v", err)
+	}
+
+	// ...but re-installing the SAME directory must not need --force.
+	root = NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", filepath.Join(dir, "b", "translator")})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("reinstall b/translator (same dir, same version): %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessUninstallRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "roundtrip-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Roundtrip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	installed := filepath.Join(home, ".claude", "skills", "roundtrip-skill")
+
+	// Synthesized artifact.json in cache must be parseable by uninstall.
+	root = NewRootCommand()
+	root.SetArgs([]string{"uninstall", "roundtrip-skill", "--target", "claude"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("uninstall manifestless install: %v", err)
+	}
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Errorf("installed dir should be removed after uninstall, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessGitDirEnvIgnored(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	// A foreign repository whose tracked files must not leak into the install.
+	foreign := t.TempDir()
+	if err := os.WriteFile(filepath.Join(foreign, "SKILL.md"), []byte("# Foreign"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", foreign}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit("init", "--quiet")
+	runGit("add", "-A")
+
+	skillDir := filepath.Join(dir, "plain-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "helper.py"), []byte("print('ok')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "--quiet"}, {"add", "-A"}} {
+		cmd := exec.Command("git", append([]string{"-C", skillDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	// Poison the environment: without stripping GIT_* vars, ls-files runs
+	// against the foreign repository. The foreign index does not track
+	// helper.py, so the listing would drop it from the artifact.
+	t.Setenv("GIT_DIR", filepath.Join(foreign, ".git"))
+	t.Setenv("GIT_WORK_TREE", foreign)
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with GIT_DIR set: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "plain-skill", "helper.py")); err != nil {
+		t.Errorf("helper.py missing from install (foreign repo stole the ls-files): %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "skills", "plain-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "# Plain" {
+		t.Errorf("expected Plain skill content, got %q", string(data))
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessMonorepoSubdir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	// Repository root contains tracked files outside the skill subdir.
+	if err := os.MkdirAll(filepath.Join(dir, "skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skill", "SKILL.md"), []byte("# Sub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit("init", "--quiet")
+	runGit("add", "-A")
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", filepath.Join(dir, "skill")})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install subdir of monorepo: %v", err)
+	}
+	installed := filepath.Join(home, ".claude", "skills", "skill")
+	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed at expected relative path: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installed, "other.txt")); !os.IsNotExist(err) {
+		t.Errorf("file outside installed subdir must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessGitListTimeout(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := t.TempDir()
+	script := "#!/bin/sh\nexec /bin/sleep 60\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin)
+	oldTimeout := gitListTimeout
+	gitListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { gitListTimeout = oldTimeout })
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected timeout error from hung git ls-files, got silent fallback")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("error should mention timeout, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessWalkEmptyDirErrors(t *testing.T) {
+	emptyDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", emptyDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error for empty dir without git")
+	}
+	if !strings.Contains(err.Error(), "no files found") {
+		t.Errorf("error should mention no files found, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessExoticFilenames(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	skillDir := filepath.Join(dir, "exotic-skill")
+	subdir := filepath.Join(skillDir, "no tes")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Exotic"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subdir, "file ä.md"), []byte("exotic"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "-C", skillDir, "init", "--quiet")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	cmd = exec.Command("git", "-C", skillDir, "add", "-A")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with exotic filenames: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "skills", "exotic-skill", "no tes", "file ä.md"))
+	if err != nil {
+		t.Fatalf("exotic file not installed: %v", err)
+	}
+	if string(data) != "exotic" {
+		t.Errorf("unexpected content: %q", string(data))
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessWalkSkipsGitDir(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+
+	skillDir := filepath.Join(dir, "skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A .git directory (not a repo init; just junk contents) must never ship.
+	gitDir := filepath.Join(skillDir, ".git", "objects")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "pack.dat"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with .git dir in walk mode: %v", err)
+	}
+	installed := filepath.Join(home, ".claude", "skills", "skill")
+	if _, err := os.Stat(filepath.Join(installed, "SKILL.md")); err != nil {
+		t.Errorf("SKILL.md not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(installed, ".git")); !os.IsNotExist(err) {
+		t.Errorf(".git dir must not be installed, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_KindIgnoredWhenManifestPresent(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	// Manifest present: --kind must not override the manifest's own kind
+	// (mirrors the pre-existing git-path behavior).
+	writeLocalSkill(t, skillDir, "manifested", "1.0.0", "SKILL.md", map[string]string{
+		"SKILL.md": "# Manifested",
+	})
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", "--kind", "Prompt", skillDir})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install with --kind and manifest present: %v", err)
+	}
+	// Prompt would install into prompts/; the manifest's Skill kind must win.
+	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "manifested", "SKILL.md")); err != nil {
+		t.Errorf("skill should install under skills/ per manifest kind: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "prompts", "manifested")); !os.IsNotExist(err) {
+		t.Errorf("must not install under prompts/, stat err: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessUnsupportedKind(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "claude", "--kind", "Bogus", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error for unsupported kind")
+	}
+	if !strings.Contains(err.Error(), "unsupported kind") {
+		t.Errorf("error should mention unsupported kind, got: %v", err)
+	}
+}
+
+func TestInstall_LocalDir_ManifestlessWorkflowWrongTarget(t *testing.T) {
+	skillDir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	if err := os.WriteFile(filepath.Join(skillDir, "flow.js"), []byte("// flow"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A manifestless local dir has no way to supply a Workflow entrypoint
+	// (no --entrypoint flag); the install must say so rather than fail on
+	// target validation for an unrelated reason.
+	root := NewRootCommand()
+	root.SetArgs([]string{"install", "--target", "cursor", "--kind", "Workflow", skillDir})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error for manifestless Workflow install")
+	}
+	if !strings.Contains(err.Error(), "entrypoint is required") {
+		t.Errorf("error should mention entrypoint is required, got: %v", err)
+	}
+}
+
 func TestInstall_LocalDir_InvalidManifest(t *testing.T) {
 	skillDir := t.TempDir()
 	home := t.TempDir()
@@ -1374,10 +2205,10 @@ func TestInstall_LocalDir_DirWithoutManifest(t *testing.T) {
 	root.SetArgs([]string{"install", "--target", "cursor", emptyDir})
 	err := root.Execute()
 	if err == nil {
-		t.Fatal("expected error for directory without artifact.json")
+		t.Fatal("expected error for empty directory without artifact.json")
 	}
-	if !strings.Contains(err.Error(), "artifact.json") {
-		t.Errorf("error should mention artifact.json, got: %v", err)
+	if !strings.Contains(err.Error(), "no files found") && !strings.Contains(err.Error(), "kind is required") {
+		t.Errorf("error should mention no files found or kind is required, got: %v", err)
 	}
 }
 
