@@ -8,6 +8,7 @@ import (
 
 	"github.com/hbelmiro/striatum/pkg/installer"
 	"github.com/hbelmiro/striatum/pkg/oci"
+	"github.com/hbelmiro/striatum/pkg/registry"
 	"github.com/hbelmiro/striatum/pkg/resolver"
 	"github.com/hbelmiro/striatum/pkg/selfcontained"
 	"github.com/spf13/cobra"
@@ -30,7 +31,10 @@ By default, artifacts are also stored under the Striatum cache (STRIATUM_HOME or
 		Example: "  striatum pull localhost:5000/skills/my-skill:1.0.0\n  striatum pull -o ./out oci:./build:my-skill:1.0.0",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			reference := args[0]
+			reference := strings.TrimSpace(args[0])
+			if _, ok := registry.NormalizeForgeURL(reference); ok {
+				return fmt.Errorf("pull does not support forge web URLs; use \"install\" or \"inspect\" for %q, or pass a registry or oci: reference", reference)
+			}
 			wd, err := os.Getwd()
 			if err != nil {
 				return fmt.Errorf("get working directory: %w", err)

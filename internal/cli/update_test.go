@@ -667,3 +667,33 @@ func TestUpdate_ManifestlessGitInstall_NotAutoUpdatable(t *testing.T) {
 		t.Errorf("output should mark git install as not auto-updatable: %q", out.String())
 	}
 }
+
+// TestUpdate_HeadRefInstall_NotAutoUpdatable pins the bare-URL @HEAD shape:
+// git entries are never auto-updatable regardless of ref.
+func TestUpdate_HeadRefInstall_NotAutoUpdatable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	repoURL := setupManifestlessGitRepo(t, "skills/handoff", map[string]string{
+		"SKILL.md": "# Handoff Skill",
+	})
+
+	root := NewRootCommand()
+	root.SetOut(&strings.Builder{})
+	root.SetArgs([]string{"install", "--target", "claude", "--kind", "Skill", "git:" + repoURL + "@HEAD#skills/handoff"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install manifestless HEAD ref: %v", err)
+	}
+
+	out := &strings.Builder{}
+	root2 := NewRootCommand()
+	root2.SetOut(out)
+	root2.SetArgs([]string{"update", "--check"})
+	if err := root2.Execute(); err != nil {
+		t.Fatalf("update --check should not error for git installs: %v", err)
+	}
+	if !strings.Contains(out.String(), "not auto-updatable") {
+		t.Errorf("output should mark HEAD install as not auto-updatable: %q", out.String())
+	}
+}

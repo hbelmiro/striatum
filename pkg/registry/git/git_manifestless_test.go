@@ -21,24 +21,8 @@ func setupLocalRepoWithoutManifest(t *testing.T, subPath, tagName string, files 
 	workDir := filepath.Join(dir, "work")
 	bareDir := filepath.Join(dir, "bare.git")
 
-	run := func(wd string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Dir = wd
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t",
-			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=t@t",
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%v failed: %s\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-
-	run(dir, "git", "init", "--bare", "-b", "master", bareDir)
-	run(dir, "git", "clone", bareDir, workDir)
+	runGit(t, dir, "git", "init", "--bare", "-b", "master", bareDir)
+	runGit(t, dir, "git", "clone", bareDir, workDir)
 
 	baseDir := workDir
 	if subPath != "" {
@@ -58,11 +42,11 @@ func setupLocalRepoWithoutManifest(t *testing.T, subPath, tagName string, files 
 		}
 	}
 
-	run(workDir, "git", "add", "-A")
-	run(workDir, "git", "commit", "-m", "init")
-	sha := run(workDir, "git", "rev-parse", "HEAD")
-	run(workDir, "git", "tag", tagName)
-	run(workDir, "git", "push", "origin", "HEAD", "--tags")
+	runGit(t, workDir, "git", "add", "-A")
+	runGit(t, workDir, "git", "commit", "-m", "init")
+	sha := runGitOut(t, workDir, "git", "rev-parse", "HEAD")
+	runGit(t, workDir, "git", "tag", tagName)
+	runGit(t, workDir, "git", "push", "origin", "HEAD", "--tags")
 
 	return fileURL(bareDir), sha
 }
@@ -78,6 +62,55 @@ func manifestlessDep(url, ref, path, commit string, files []string) *artifact.Gi
 		Name:       "",
 		Kind:       "Skill",
 		Entrypoint: "SKILL.md",
+	}
+}
+
+// TestBackend_Manifestless_NonDefaultBranch pins the refs/remotes/origin
+// fallback through the manifestless synthesis path: the synthetic version
+// must be the short SHA of the branch commit the ref resolved to, not of the
+// cloned default branch.
+func TestBackend_Manifestless_NonDefaultBranch(t *testing.T) {
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	bareDir := filepath.Join(dir, "bare.git")
+
+	runGit(t, dir, "git", "init", "--bare", "-b", "master", bareDir)
+	runGit(t, dir, "git", "clone", bareDir, workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "SKILL.md"), []byte("# Default"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workDir, "git", "add", "-A")
+	runGit(t, workDir, "git", "commit", "-m", "init")
+	runGit(t, workDir, "git", "push", "origin", "HEAD")
+
+	runGit(t, workDir, "git", "checkout", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(workDir, "SKILL.md"), []byte("# Feature Branch"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workDir, "git", "add", "-A")
+	runGit(t, workDir, "git", "commit", "-m", "feature commit")
+	sha := runGitOut(t, workDir, "git", "rev-parse", "HEAD")
+	runGit(t, workDir, "git", "push", "origin", "feature")
+
+	b := &Backend{}
+	outDir := t.TempDir()
+	dep := &artifact.GitDependency{URL: fileURL(bareDir), Ref: "feature", Kind: "Skill", Entrypoint: "SKILL.md"}
+	if err := b.Pull(context.Background(), dep, outDir); err != nil {
+		t.Fatalf("Pull() err = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(outDir, "bare", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "# Feature Branch" {
+		t.Errorf("SKILL.md = %q, want %q", got, "# Feature Branch")
+	}
+	m, err := artifact.Load(filepath.Join(outDir, "bare", "artifact.json"))
+	if err != nil {
+		t.Fatalf("load synthetic manifest: %v", err)
+	}
+	if want := sha[:7]; m.Metadata.Version != want {
+		t.Errorf("version = %q, want short SHA %q of feature branch commit", m.Metadata.Version, want)
 	}
 }
 

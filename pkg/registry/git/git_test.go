@@ -19,6 +19,30 @@ func fileURL(path string) string {
 	return "file://" + p
 }
 
+// runGit runs a git command with an isolated environment, failing the test
+// on error. All git fixtures in this package use it.
+func runGit(t *testing.T, wd string, args ...string) {
+	t.Helper()
+	runGitOut(t, wd, args...)
+}
+
+// runGitOut is runGit returning the command's trimmed stdout.
+func runGitOut(t *testing.T, wd string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = wd
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=t@t",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v failed: %s\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // setupLocalRepo creates a bare git repo with an artifact.json and skill file
 // at the given subPath (empty string = repo root), tagged with tagName.
 // Returns the file:// URL to the bare repo.
@@ -161,6 +185,201 @@ func TestBackend_Pull_SubPath(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(outDir, "test-skill", "SKILL.md")); err != nil {
 		t.Errorf("SKILL.md missing: %v", err)
+	}
+}
+
+// setupMultiBranchRepo creates a bare git repo whose default branch is
+// master, with a second branch main carrying different content, and an
+// annotated tag v2.0.0 pointing at main's commit. Returns the file:// URL
+// and the SHA of the main branch commit.
+func setupMultiBranchRepo(t *testing.T) (url, mainSHA string) {
+	t.Helper()
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	bareDir := filepath.Join(dir, "bare.git")
+
+	manifest := `{
+  "apiVersion": "striatum.dev/v1alpha2",
+  "kind": "Skill",
+  "metadata": {"name": "test-skill", "version": "1.0.0"},
+  "spec": {"entrypoint": "SKILL.md", "files": ["SKILL.md"]}
+}`
+
+	runGit(t, dir, "git", "init", "--bare", "-b", "master", bareDir)
+	runGit(t, dir, "git", "clone", bareDir, workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "artifact.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "SKILL.md"), []byte("# Default"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workDir, "git", "add", "-A")
+	runGit(t, workDir, "git", "commit", "-m", "init")
+	runGit(t, workDir, "git", "push", "origin", "HEAD")
+
+	runGit(t, workDir, "git", "checkout", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workDir, "SKILL.md"), []byte("# Main Branch"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workDir, "git", "add", "-A")
+	runGit(t, workDir, "git", "commit", "-m", "main branch commit")
+	sha := runGitOut(t, workDir, "git", "rev-parse", "HEAD")
+	runGit(t, workDir, "git", "tag", "-a", "v2.0.0", "-m", "annotated tag on main")
+	runGit(t, workDir, "git", "push", "origin", "main", "--tags")
+
+	return fileURL(bareDir), sha
+}
+
+// TestBackend_RefResolution covers issue #193 for both Inspect and Pull:
+// after a clone, only the default branch exists as a local ref; every other
+// ref must resolve via the refs/remotes/origin fallback, fully-qualified
+// refs, tags, SHAs, and pinned commits alike. Each case pins the exact
+// SKILL.md content, so a wrong-ref resolution fails the test.
+func TestBackend_RefResolution(t *testing.T) {
+	url, mainSHA := setupMultiBranchRepo(t)
+
+	tests := []struct {
+		name      string
+		ref       string
+		commit    string
+		wantSkill string
+	}{
+		{"non-default branch", "main", "", "# Main Branch"},
+		{"HEAD ref", "HEAD", "", "# Default"},
+		{"fully-qualified branch", "refs/heads/main", "", "# Main Branch"},
+		{"fully-qualified tag", "refs/tags/v2.0.0", "", "# Main Branch"},
+		{"annotated tag", "v2.0.0", "", "# Main Branch"},
+		{"bare SHA of non-default branch commit", mainSHA, "", "# Main Branch"},
+		// Commit pins the tree; Ref is ignored for resolution.
+		{"HEAD ref with pinned commit", "HEAD", mainSHA, "# Main Branch"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+"/Pull", func(t *testing.T) {
+			b := &Backend{}
+			outDir := t.TempDir()
+			err := b.Pull(context.Background(), &artifact.GitDependency{
+				URL: url, Ref: tt.ref, Commit: tt.commit,
+			}, outDir)
+			if err != nil {
+				t.Fatalf("Pull() err = %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(outDir, "test-skill", "SKILL.md"))
+			if err != nil {
+				t.Fatalf("read SKILL.md: %v", err)
+			}
+			if got := strings.TrimSpace(string(data)); got != tt.wantSkill {
+				t.Errorf("SKILL.md = %q, want %q", got, tt.wantSkill)
+			}
+		})
+		t.Run(tt.name+"/Inspect", func(t *testing.T) {
+			b := &Backend{}
+			m, err := b.Inspect(context.Background(), &artifact.GitDependency{
+				URL: url, Ref: tt.ref, Commit: tt.commit,
+			})
+			if err != nil {
+				t.Fatalf("Inspect() err = %v", err)
+			}
+			if m.Metadata.Name != "test-skill" || m.Spec.Entrypoint != "SKILL.md" {
+				t.Errorf("manifest = %+v", m)
+			}
+		})
+	}
+}
+
+func TestBackend_Pull_MissingRefErrorMentionsRefAndURL(t *testing.T) {
+	url, _ := setupMultiBranchRepo(t)
+	for _, ref := range []string{"no-such-branch", "refs/heads/no-such-branch"} {
+		t.Run(ref, func(t *testing.T) {
+			b := &Backend{}
+			err := b.Pull(context.Background(), &artifact.GitDependency{
+				URL: url, Ref: ref,
+			}, t.TempDir())
+			if err == nil {
+				t.Fatal("Pull() err = nil, want error")
+			}
+			if !strings.Contains(err.Error(), "no-such-branch") || !strings.Contains(err.Error(), url) {
+				t.Errorf("error should name ref and URL, got: %v", err)
+			}
+		})
+	}
+}
+
+// setupAmbiguousRepo creates a bare repo where the short name "release"
+// matches both a branch and a tag pointing at different commits, plus a
+// "aligned" branch and tag pair pointing at the same commit.
+func setupAmbiguousRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	bareDir := filepath.Join(dir, "bare.git")
+
+	writeSkill := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(workDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, workDir, "git", "add", "-A")
+		runGit(t, workDir, "git", "commit", "-m", content)
+	}
+
+	runGit(t, dir, "git", "init", "--bare", "-b", "master", bareDir)
+	runGit(t, dir, "git", "clone", bareDir, workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "artifact.json"), []byte(`{
+  "apiVersion": "striatum.dev/v1alpha2",
+  "kind": "Skill",
+  "metadata": {"name": "test-skill", "version": "1.0.0"},
+  "spec": {"entrypoint": "SKILL.md", "files": ["SKILL.md"]}
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSkill("# First")
+	runGit(t, workDir, "git", "tag", "release")
+	runGit(t, workDir, "git", "tag", "aligned")
+	runGit(t, workDir, "git", "push", "origin", "HEAD", "--tags")
+
+	runGit(t, workDir, "git", "checkout", "-b", "release")
+	writeSkill("# Second")
+	runGit(t, workDir, "git", "push", "origin", "refs/heads/release:refs/heads/release")
+
+	runGit(t, workDir, "git", "checkout", "-b", "aligned", "master")
+	runGit(t, workDir, "git", "push", "origin", "refs/heads/aligned:refs/heads/aligned")
+
+	return fileURL(bareDir)
+}
+
+// TestBackend_Pull_AmbiguousRef pins that withTree errors on a short name
+// matching both a branch and a tag with different commits, exactly like
+// ResolveCommit does — Pull must not install a tree that the later digest
+// pinning rejects.
+func TestBackend_Pull_AmbiguousRef(t *testing.T) {
+	url := setupAmbiguousRepo(t)
+	b := &Backend{}
+	err := b.Pull(context.Background(), &artifact.GitDependency{
+		URL: url, Ref: "release",
+	}, t.TempDir())
+	if err == nil {
+		t.Fatal("Pull() err = nil, want ambiguity error")
+	}
+	if !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("error should mention ambiguous, got: %v", err)
+	}
+}
+
+func TestBackend_Pull_BranchAndTagSameCommit(t *testing.T) {
+	url := setupAmbiguousRepo(t)
+	b := &Backend{}
+	outDir := t.TempDir()
+	if err := b.Pull(context.Background(), &artifact.GitDependency{
+		URL: url, Ref: "aligned",
+	}, outDir); err != nil {
+		t.Fatalf("Pull() err = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(outDir, "test-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "# First" {
+		t.Errorf("SKILL.md = %q, want %q", got, "# First")
 	}
 }
 
@@ -566,6 +785,82 @@ func TestResolveCommit_HEADRef(t *testing.T) {
 
 	if headSHA != masterSHA {
 		t.Errorf("HEAD %q != master %q", headSHA, masterSHA)
+	}
+}
+
+// TestResolveCommit_HEADRef_ChasesSymbolicTarget proves ResolveCommit(HEAD)
+// follows the remote's symbolic HEAD to the default branch in a repo where
+// other branches carry different commits — distinguishing the target-chase
+// from a direct HEAD hash.
+func TestResolveCommit_HEADRef_ChasesSymbolicTarget(t *testing.T) {
+	url, mainSHA := setupMultiBranchRepo(t)
+	b := &Backend{}
+
+	headSHA, err := b.ResolveCommit(context.Background(), &artifact.GitDependency{
+		URL: url, Ref: "HEAD",
+	})
+	if err != nil {
+		t.Fatalf("ResolveCommit(HEAD) err = %v", err)
+	}
+
+	masterSHA, err := b.ResolveCommit(context.Background(), &artifact.GitDependency{
+		URL: url, Ref: "master",
+	})
+	if err != nil {
+		t.Fatalf("ResolveCommit(master) err = %v", err)
+	}
+
+	if headSHA != masterSHA {
+		t.Errorf("HEAD %q != master %q", headSHA, masterSHA)
+	}
+	if headSHA == mainSHA {
+		t.Errorf("HEAD %q unexpectedly equals main %q; target chase broken", headSHA, mainSHA)
+	}
+}
+
+// setupDetachedHeadRepo creates a bare repo whose HEAD is a raw SHA (no
+// symbolic target): ls-remote advertises HEAD with a direct hash.
+func setupDetachedHeadRepo(t *testing.T) (string, string) {
+	t.Helper()
+	url, _ := setupMultiBranchRepo(t)
+	barePath := strings.TrimPrefix(url, "file://")
+	masterSHA := runGitOut(t, barePath, "git", "rev-parse", "refs/heads/master")
+	if err := os.WriteFile(filepath.Join(barePath, "HEAD"), []byte(masterSHA), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return url, masterSHA
+}
+
+func TestResolveCommit_HeadRef_DetachedHash(t *testing.T) {
+	url, sha := setupDetachedHeadRepo(t)
+	b := &Backend{}
+
+	got, err := b.ResolveCommit(context.Background(), &artifact.GitDependency{
+		URL: url, Ref: "HEAD",
+	})
+	if err != nil {
+		t.Fatalf("ResolveCommit(HEAD) err = %v", err)
+	}
+	if got != sha {
+		t.Errorf("ResolveCommit(HEAD) = %q, want detached SHA %q", got, sha)
+	}
+}
+
+func TestBackend_Pull_HeadRef_DetachedHash(t *testing.T) {
+	url, _ := setupDetachedHeadRepo(t)
+	b := &Backend{}
+	outDir := t.TempDir()
+	if err := b.Pull(context.Background(), &artifact.GitDependency{
+		URL: url, Ref: "HEAD",
+	}, outDir); err != nil {
+		t.Fatalf("Pull() err = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(outDir, "test-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "# Default" {
+		t.Errorf("SKILL.md = %q, want %q", got, "# Default")
 	}
 }
 

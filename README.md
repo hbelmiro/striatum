@@ -232,7 +232,7 @@ Workflows install to `~/.claude/workflows/<name>/`, Skills and Prompts to the ta
 
 Git references can point at repos without an `artifact.json`. When the path contains a `SKILL.md`, the kind is inferred as Skill and `SKILL.md` becomes the entrypoint. The name comes from the path segment (or the repo name at the repo root), and the version is the short SHA of the commit the ref resolved to. Use `--kind` when the kind cannot be inferred. Repos that do contain `artifact.json` install exactly as before.
 
-GitHub web URLs work too: a `tree` URL installs the directory at that path, and a `blob` URL installs the directory containing the file. Web URLs need a ref without slashes (a plain branch or tag name); for slash-containing refs like `feature/x`, use the `git:` form with a fully-qualified ref.
+Forge web URLs work too: GitHub, GitLab, and Bitbucket. A bare repo URL installs the default branch. A `tree` URL installs the directory at that path, and a `blob` URL installs the directory containing the file. Bitbucket `src` URLs must point at the directory: the URL shape alone cannot distinguish a file from a directory. Web URLs need a ref without slashes (a plain branch or tag name); for slash-containing refs like `feature/x`, use the `git:` form with a fully-qualified ref.
 
 The same manifestless support applies to local directories, whether or not they are inside a git repository. A `SKILL.md` infers kind Skill and becomes the entrypoint, and `--kind` sets the kind when it cannot be inferred. Unlike a remote `git:` reference, which installs the commit's tree (committed files only), a local directory installs its current on-disk state: uncommitted new files are included. The name comes from the directory basename (symlinked paths resolve to the real directory first), and the version is `local-<hash of the resolved path>` so two different directories that share a basename do not collide: installing the second one requires `--force`, while re-installing the same directory never does. When the directory is inside a git repository, only tracked and untracked non-ignored files are installed (so `.venv` and cache directories stay out); otherwise the whole directory is installed except `.git` and broken or directory symlinks. A synthesized `artifact.json` is written into the cache entry, so `uninstall` and the install database work exactly as for manifest installs.
 
@@ -249,6 +249,9 @@ striatum install --target claude git:https://github.com/org/skills.git@main#skil
 striatum install --target claude --kind Skill git:https://github.com/org/repo.git@main#docs/myskill
 striatum install --target claude https://github.com/org/skills/tree/main/skills/my-skill
 striatum install --target claude https://github.com/org/skills/blob/main/skills/my-skill/SKILL.md
+striatum install --target claude https://github.com/org/skills
+striatum install --target claude https://gitlab.com/group/subgroup/skills/-/tree/main/docs/my-skill
+striatum install --target claude https://bitbucket.org/org/skills/src/main/docs/my-skill
 ```
 
 Digest-only references (`registry/repository@sha256:...`, e.g. the output of `push --print-digest`, or `oci:/path@sha256:...` for a local layout) are accepted by `install`, `pull`, and `inspect`, and always select the exact image the digest points at.

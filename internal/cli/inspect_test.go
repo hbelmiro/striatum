@@ -236,6 +236,48 @@ func TestInspect_Git_WithSubPath(t *testing.T) {
 	}
 }
 
+func TestInspect_Git_HeadRef_DisplaysCommit(t *testing.T) {
+	repoURL := setupLocalGitRepo(t, "", "v1.0.0")
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	// A bare forge web URL normalizes to this git:@HEAD shape; the
+	// NormalizeForgeURL conversion itself is unit-tested in pkg/registry.
+	root.SetArgs([]string{"inspect", "git:" + repoURL + "@HEAD"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("inspect git via HEAD ref: %v", err)
+	}
+	got := out.String()
+	commitPattern := regexp.MustCompile(`Commit:\s+[0-9a-f]{40}`)
+	if !commitPattern.MatchString(got) {
+		t.Errorf("output should contain Commit: <40 hex chars>\n%s", got)
+	}
+	if !strings.Contains(got, "git-skill") {
+		t.Errorf("output should contain artifact name\n%s", got)
+	}
+}
+
+// TestInspect_WebURL_RoutesToGit pins the command-path wiring: a forge web
+// URL must reach the git branch of inspect, not the OCI parser. Offline:
+// the repo does not exist, so the git path fails — the assertion is that the
+// error is a git error, not "missing tag".
+func TestInspect_WebURL_RoutesToGit(t *testing.T) {
+	root := NewRootCommand()
+	root.SetOut(&strings.Builder{})
+	root.SetArgs([]string{"inspect", "https://github.com/org/nonexistent-repo-xyz"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("inspect err = nil, want error for nonexistent repo")
+	}
+	if strings.Contains(err.Error(), "missing tag") {
+		t.Errorf("web URL fell through to the OCI parser: %v", err)
+	}
+	if !strings.Contains(err.Error(), "org/nonexistent-repo-xyz.git") {
+		t.Errorf("error should surface the normalized git ref, got: %v", err)
+	}
+}
+
 func TestInspect_Git_InvalidRef_Errors(t *testing.T) {
 	root := NewRootCommand()
 	root.SetArgs([]string{"inspect", "git:https://example.com/repo.git"})

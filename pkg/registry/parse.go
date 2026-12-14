@@ -36,47 +36,186 @@ func ParseReference(ref string) (Locator, error) {
 	return parseRemoteOCIReference(ref)
 }
 
-// NormalizeGitHubURL converts a GitHub web URL to a Striatum git reference.
-// Supported shapes:
-//   - "https://github.com/<org>/<repo>/tree/<ref>[/<path>]"  -> "git:<repo>.git@<ref>[#<path>]"
-//   - "https://github.com/<org>/<repo>/blob/<ref>/<file>"    -> "git:<repo>.git@<ref>[#<dir of file>]"
+// NormalizeForgeURL converts a forge web URL (GitHub, GitLab, Bitbucket) to a
+// Striatum git reference. Supported shapes:
+//   - "https://github.com/<org>/<repo>"                                -> "git:<repo>.git@HEAD"
+//   - "https://github.com/<org>/<repo>/tree/<ref>[/<path>]"            -> "git:<repo>.git@<ref>[#<path>]"
+//   - "https://github.com/<org>/<repo>/blob/<ref>/<file>"              -> "git:<repo>.git@<ref>[#<dir of file>]"
+//   - "https://gitlab.com/<ns...>/<repo>"                              -> "git:<repo>.git@HEAD" (subgroups allowed)
+//   - "https://gitlab.com/<ns...>/<repo>/-/tree/<ref>[/<path>]"        -> "git:<repo>.git@<ref>[#<path>]"
+//   - "https://gitlab.com/<ns...>/<repo>/-/blob/<ref>/<file>"          -> "git:<repo>.git@<ref>[#<dir of file>]"
+//   - "https://bitbucket.org/<org>/<repo>"                             -> "git:<repo>.git@HEAD"
+//   - "https://bitbucket.org/<org>/<repo>/src/<ref>[/<path>]"          -> "git:<repo>.git@<ref>[#<path>]"
 //
-// Returns ok=false when ref is not a GitHub tree/blob web URL.
-// Refs containing slashes cannot be represented in this format.
-func NormalizeGitHubURL(ref string) (string, bool) {
+// http and https schemes are both accepted and preserved. Query strings and
+// fragments are stripped. Returns ok=false when ref is not a supported forge
+// web URL or fails validation: percent-encoding anywhere in the path (the
+// reserved characters '@', '#', '!', '?' cannot be represented in a git
+// reference and URL-encoded forms are not decoded), userinfo, ports, dot
+// segments, and empty namespace/repo segments are all rejected. Refs
+// containing slashes cannot be represented in this format; the first segment
+// after the verb is taken as the ref (see docs: use the git: form for
+// slash-containing refs).
+func NormalizeForgeURL(ref string) (string, bool) {
 	for _, scheme := range []string{"https://", "http://"} {
-		if !strings.HasPrefix(ref, scheme+"github.com/") {
-			continue
-		}
-		rest := strings.TrimSuffix(strings.TrimPrefix(ref, scheme+"github.com/"), "/")
-		parts := strings.Split(rest, "/")
-		// org/repo/(tree|blob)/ref[/rest...]
-		if len(parts) < 4 || (parts[2] != "tree" && parts[2] != "blob") {
-			return "", false
-		}
-		org, repo, verb, gitRef := parts[0], parts[1], parts[2], parts[3]
-		if org == "" || repo == "" || gitRef == "" {
-			return "", false
-		}
-		path := ""
-		if len(parts) > 4 {
-			if verb == "tree" {
-				path = strings.Join(parts[4:], "/")
-			} else {
-				// blob points at a file; the artifact path is its directory.
-				path = strings.Join(parts[4:len(parts)-1], "/")
+		for _, host := range []string{"github.com/", "gitlab.com/", "bitbucket.org/"} {
+			if !strings.HasPrefix(ref, scheme+host) {
+				continue
 			}
-		} else if verb == "blob" {
-			// blob/<ref> with no file: nothing to derive a directory from.
-			return "", false
+			// Strip query and fragment: "path?query#fragment".
+			rest := strings.TrimPrefix(ref, scheme+host)
+			if idx := strings.IndexAny(rest, "?#"); idx >= 0 {
+				rest = rest[:idx]
+			}
+			rest = strings.TrimSuffix(rest, "/")
+			parts := strings.Split(rest, "/")
+			for _, p := range parts {
+				if p == "" || p == "." || p == ".." {
+					return "", false
+				}
+			}
+			if strings.Contains(rest, "%") {
+				return "", false
+			}
+			host = strings.TrimSuffix(host, "/")
+			switch host {
+			case "github.com":
+				return normalizeGitHubPath(scheme, host, parts)
+			case "gitlab.com":
+				return normalizeGitLabPath(scheme, host, parts)
+			case "bitbucket.org":
+				return normalizeBitbucketPath(scheme, host, parts)
+			}
 		}
-		out := "git:" + scheme + "github.com/" + org + "/" + repo + ".git@" + gitRef
-		if path != "" {
-			out += "#" + path
-		}
-		return out, true
 	}
 	return "", false
+}
+
+const forgeRefPathMaxLen = 1024
+
+// validateForgeRefPath rejects refs and paths that cannot be represented in
+// the git: reference format or that could smuggle delimiters into it.
+func validateForgeRefPath(gitRef, path string) bool {
+	if gitRef == "" || strings.ContainsAny(gitRef, "@#?!") {
+		return false
+	}
+	if strings.ContainsAny(path, "@#?!") {
+		return false
+	}
+	if len(gitRef)+len(path) > forgeRefPathMaxLen {
+		return false
+	}
+	return true
+}
+
+func normalizeGitHubPath(scheme, host string, parts []string) (string, bool) {
+	// org/repo or org/repo/(tree|blob)/ref[/rest...]
+	if len(parts) == 2 {
+		return forgeGitRef(scheme, host, parts[0], parts[1], "HEAD", ""), true
+	}
+	if len(parts) < 4 || (parts[2] != "tree" && parts[2] != "blob") {
+		return "", false
+	}
+	org, repo, verb, gitRef := parts[0], parts[1], parts[2], parts[3]
+	path := ""
+	if len(parts) > 4 {
+		if verb == "tree" {
+			path = strings.Join(parts[4:], "/")
+		} else {
+			// blob points at a file; the artifact path is its directory.
+			path = strings.Join(parts[4:len(parts)-1], "/")
+		}
+	} else if verb == "blob" {
+		// blob/<ref> with no file: nothing to derive a directory from.
+		return "", false
+	}
+	if !validateForgeRefPath(gitRef, path) {
+		return "", false
+	}
+	return forgeGitRef(scheme, host, org, repo, gitRef, path), true
+}
+
+func normalizeGitLabPath(scheme, host string, parts []string) (string, bool) {
+	// <ns...>/repo or <ns...>/repo/-/(tree|blob)/ref[/rest...]
+	// The verb scan takes the first "-/tree" or "-/blob" pair; a namespace
+	// or repo literally named "-" followed by "tree"/"blob" is misread as
+	// the verb marker and rejected below.
+	verbIdx := -1
+	for i, p := range parts {
+		if p == "-" && i+1 < len(parts) && (parts[i+1] == "tree" || parts[i+1] == "blob") {
+			verbIdx = i
+			break
+		}
+	}
+	if verbIdx < 0 {
+		// Bare repo: all segments are the namespace, the last is the repo.
+		if len(parts) < 2 {
+			return "", false
+		}
+		return forgeGitRef(scheme, host,
+			strings.Join(parts[:len(parts)-1], "/"),
+			parts[len(parts)-1], "HEAD", ""), true
+	}
+	// A verb marker with no namespace before it (e.g. "gitlab.com/repo/-/tree/main"
+	// or a repo literally named "-") leaves the repo slot empty or misassigns
+	// the first segment, silently normalizing to a different repo. Reject.
+	if verbIdx < 2 {
+		return "", false
+	}
+	ns, repo, verb := strings.Join(parts[:verbIdx-1], "/"), parts[verbIdx-1], parts[verbIdx+1]
+	if len(parts) < verbIdx+3 {
+		return "", false
+	}
+	gitRef := parts[verbIdx+2]
+	path := ""
+	if len(parts) > verbIdx+3 {
+		if verb == "tree" {
+			path = strings.Join(parts[verbIdx+3:], "/")
+		} else {
+			path = strings.Join(parts[verbIdx+3:len(parts)-1], "/")
+		}
+	} else if verb == "blob" {
+		return "", false
+	}
+	if !validateForgeRefPath(gitRef, path) {
+		return "", false
+	}
+	return forgeGitRef(scheme, host, ns, repo, gitRef, path), true
+}
+
+func normalizeBitbucketPath(scheme, host string, parts []string) (string, bool) {
+	// org/repo or org/repo/src/<ref>[/<path>]
+	// Bitbucket uses a single /src verb for both directories and files, and
+	// the URL alone cannot distinguish them, so the trailing path is taken
+	// verbatim: a file URL (e.g. /src/main/SKILL.md) yields the file's own
+	// path, not its directory. Point at the directory URL instead.
+	if len(parts) == 2 {
+		return forgeGitRef(scheme, host, parts[0], parts[1], "HEAD", ""), true
+	}
+	if len(parts) < 4 || parts[2] != "src" {
+		return "", false
+	}
+	org, repo, gitRef := parts[0], parts[1], parts[3]
+	path := strings.Join(parts[4:], "/")
+	if !validateForgeRefPath(gitRef, path) {
+		return "", false
+	}
+	return forgeGitRef(scheme, host, org, repo, gitRef, path), true
+}
+
+// forgeGitRef builds the canonical git: reference, avoiding a double .git
+// suffix when the repo name already carries one.
+func forgeGitRef(scheme, host, ns, repo, gitRef, path string) string {
+	base := scheme + host
+	if ns != "" {
+		base += "/" + ns
+	}
+	repo = strings.TrimSuffix(repo, ".git")
+	out := "git:" + base + "/" + repo + ".git@" + gitRef
+	if path != "" {
+		out += "#" + path
+	}
+	return out
 }
 
 func parseGitReference(ref string) (*artifact.GitDependency, error) {

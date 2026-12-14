@@ -633,7 +633,7 @@ func TestParseReference_GitKind_Errors(t *testing.T) {
 	}
 }
 
-func TestNormalizeGitHubURL(t *testing.T) {
+func TestNormalizeForgeURL(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
@@ -646,20 +646,73 @@ func TestNormalizeGitHubURL(t *testing.T) {
 		{"tree at repo root", "https://github.com/org/repo/tree/main", "git:https://github.com/org/repo.git@main", true},
 		{"http scheme", "http://github.com/org/repo/tree/main/sub", "git:http://github.com/org/repo.git@main#sub", true},
 		{"trailing slash", "https://github.com/org/repo/tree/main/sub/", "git:https://github.com/org/repo.git@main#sub", true},
+		{"bare repo", "https://github.com/org/repo", "git:https://github.com/org/repo.git@HEAD", true},
+		{"bare repo trailing slash", "https://github.com/org/repo/", "git:https://github.com/org/repo.git@HEAD", true},
+		{"bare repo with .git suffix", "https://github.com/org/repo.git", "git:https://github.com/org/repo.git@HEAD", true},
+		{"tree with .git suffix", "https://github.com/org/repo.git/tree/main/sub", "git:https://github.com/org/repo.git@main#sub", true},
+		{"query stripped", "https://github.com/org/repo?tab=readme-ov-file", "git:https://github.com/org/repo.git@HEAD", true},
+		{"fragment stripped", "https://github.com/org/repo/tree/main#readme", "git:https://github.com/org/repo.git@main", true},
+		{"gitlab tree path", "https://gitlab.com/org/repo/-/tree/main/docs/tools", "git:https://gitlab.com/org/repo.git@main#docs/tools", true},
+		{"gitlab tree at repo root", "https://gitlab.com/org/repo/-/tree/main", "git:https://gitlab.com/org/repo.git@main", true},
+		{"gitlab blob file", "https://gitlab.com/org/repo/-/blob/main/docs/SKILL.md", "git:https://gitlab.com/org/repo.git@main#docs", true},
+		{"gitlab blob at repo root", "https://gitlab.com/org/repo/-/blob/main/SKILL.md", "git:https://gitlab.com/org/repo.git@main", true},
+		{"gitlab bare repo", "https://gitlab.com/org/repo", "git:https://gitlab.com/org/repo.git@HEAD", true},
+		{"gitlab bare subgroup repo", "https://gitlab.com/group/subgroup/repo", "git:https://gitlab.com/group/subgroup/repo.git@HEAD", true},
+		{"gitlab subgroup tree", "https://gitlab.com/group/subgroup/repo/-/tree/main/docs", "git:https://gitlab.com/group/subgroup/repo.git@main#docs", true},
+		{"bitbucket bare repo", "https://bitbucket.org/org/repo", "git:https://bitbucket.org/org/repo.git@HEAD", true},
+		{"bitbucket src at repo root", "https://bitbucket.org/org/repo/src/main", "git:https://bitbucket.org/org/repo.git@main", true},
+		{"bitbucket src path", "https://bitbucket.org/org/repo/src/main/docs/tools", "git:https://bitbucket.org/org/repo.git@main#docs/tools", true},
+		{"bitbucket src trailing slash", "https://bitbucket.org/org/repo/src/main/docs/", "git:https://bitbucket.org/org/repo.git@main#docs", true},
 		{"not a web url", "git:https://github.com/org/repo.git@main#sub", "", false},
-		{"github repo without tree", "https://github.com/org/repo", "", false},
-		{"other host", "https://gitlab.com/org/repo/tree/main/sub", "", false},
+		{"other host", "https://example.com/org/repo", "", false},
+		{"github bare with extra segment", "https://github.com/org/repo/extra", "", false},
 		{"missing ref", "https://github.com/org/repo/tree/", "", false},
 		{"missing path after blob", "https://github.com/org/repo/blob/main", "", false},
+		{"gitlab missing path after blob", "https://gitlab.com/org/repo/-/blob/main", "", false},
+		{"gitlab tree without ref", "https://gitlab.com/org/repo/-/tree", "", false},
+		{"gitlab tree missing ref", "https://gitlab.com/org/repo/-/tree/", "", false},
+		{"gitlab verb without namespace rejected", "https://gitlab.com/org/-/tree/repo", "", false},
+		{"bitbucket src without ref", "https://bitbucket.org/org/repo/src", "", false},
+		{"userinfo rejected", "https://user:pass@github.com/org/repo", "", false},
+		{"port rejected", "https://github.com:8443/org/repo", "", false},
+		{"empty input", "", "", false},
+		{"host only", "https://github.com/", "", false},
+		{"single segment github", "https://github.com/org", "", false},
+		{"single segment gitlab", "https://gitlab.com/org", "", false},
+		{"empty org", "https://github.com//repo", "", false},
+		{"empty repo", "https://github.com/org/", "", false},
+		{"dot segment", "https://github.com/org/../repo", "", false},
+		{"percent-encoded reserved char in ref", "https://github.com/org/repo/tree/fix%23bug", "", false},
+		{"percent-encoded reserved char in path", "https://github.com/org/repo/tree/main/doc%3Fs", "", false},
+		{"percent in org segment", "https://github.com/or%20g/repo", "", false},
+		{"at sign in ref", "https://github.com/org/repo/tree/main@evil.com", "", false},
+		{"exclamation in ref", "https://github.com/org/repo/tree/fix!bug", "", false},
+		{"git scheme rejected", "git://github.com/org/repo", "", false},
+		{"uppercase host rejected", "https://GitHub.COM/org/repo", "", false},
+		{"ref at 1024 cap passes", "https://github.com/org/repo/tree/" + strings.Repeat("a", 1024), "git:https://github.com/org/repo.git@" + strings.Repeat("a", 1024), true},
+		{"ref over cap rejected", "https://github.com/org/repo/tree/" + strings.Repeat("a", 1025), "", false},
+		{"ref and path at cap passes", "https://github.com/org/repo/tree/" + strings.Repeat("a", 500) + "/" + strings.Repeat("b", 524), "git:https://github.com/org/repo.git@" + strings.Repeat("a", 500) + "#" + strings.Repeat("b", 524), true},
+		{"http gitlab tree", "http://gitlab.com/org/repo/-/tree/main/docs", "git:http://gitlab.com/org/repo.git@main#docs", true},
+		{"http bitbucket src", "http://bitbucket.org/org/repo/src/main/docs", "git:http://bitbucket.org/org/repo.git@main#docs", true},
+		{"gitlab second -/tree in path", "https://gitlab.com/org/repo/-/tree/main/-/tree/main", "git:https://gitlab.com/org/repo.git@main#-/tree/main", true},
+		{"bitbucket src sha ref", "https://bitbucket.org/org/repo/src/abc123def", "git:https://bitbucket.org/org/repo.git@abc123def", true},
+		{"sha ref via tree", "https://github.com/org/repo/tree/0c6fc382ceec92e8aed1bf186f818f55fcb56ee8/sub", "git:https://github.com/org/repo.git@0c6fc382ceec92e8aed1bf186f818f55fcb56ee8#sub", true},
+		{"HEAD ref via tree", "https://github.com/org/repo/tree/HEAD/sub", "git:https://github.com/org/repo.git@HEAD#sub", true},
+		{"repo named tree", "https://github.com/org/tree", "git:https://github.com/org/tree.git@HEAD", true},
+		{"repo named tree with tree verb", "https://github.com/org/tree/tree/main", "git:https://github.com/org/tree.git@main", true},
+		{"gitlab bare .git", "https://gitlab.com/org/repo.git", "git:https://gitlab.com/org/repo.git@HEAD", true},
+		{"bitbucket bare .git", "https://bitbucket.org/org/repo.git", "git:https://bitbucket.org/org/repo.git@HEAD", true},
+		{"path with trailing dot segment", "https://github.com/org/repo/tree/main/sub./x", "git:https://github.com/org/repo.git@main#sub./x", true},
+		{"gitlab subgroup blob without file", "https://gitlab.com/group/sub/repo/-/blob/main", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := NormalizeGitHubURL(tt.in)
+			got, ok := NormalizeForgeURL(tt.in)
 			if ok != tt.ok {
 				t.Fatalf("ok = %v, want %v", ok, tt.ok)
 			}
 			if got != tt.want {
-				t.Errorf("NormalizeGitHubURL(%q) = %q, want %q", tt.in, got, tt.want)
+				t.Errorf("NormalizeForgeURL(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}

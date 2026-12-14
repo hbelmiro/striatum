@@ -370,3 +370,20 @@ func TestPull_NoCache_OutputOnly(t *testing.T) {
 		t.Fatalf("stat cache artifact: %v", err)
 	}
 }
+
+func TestPull_WebURL_ClearError(t *testing.T) {
+	t.Setenv("STRIATUM_HOME", t.TempDir())
+	root := NewRootCommand()
+	root.SetOut(&strings.Builder{})
+	root.SetArgs([]string{"pull", "https://github.com/org/repo/tree/main/skills/my-skill"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("pull err = nil, want rejection for web URL")
+	}
+	if !strings.Contains(err.Error(), "pull does not support forge web URLs") {
+		t.Errorf("error should explain pull does not support web URLs, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "install") {
+		t.Errorf("error should point at install/inspect, got: %v", err)
+	}
+}
