@@ -87,10 +87,7 @@ func (b *Backend) ResolveCommit(ctx context.Context, dep *artifact.GitDependency
 	case strings.HasPrefix(dep.Ref, "refs/"):
 		candidates = []string{dep.Ref}
 	default:
-		candidates = []string{
-			"refs/heads/" + dep.Ref,
-			"refs/tags/" + dep.Ref,
-		}
+		candidates = candidateRefs(dep.Ref)
 	}
 
 	type match struct {
@@ -217,12 +214,12 @@ func withTree(ctx context.Context, dep *artifact.GitDependency, fn func(*object.
 	if dep.Commit != "" {
 		ref = dep.Commit
 	}
-	hash, err := repo.ResolveRevision(plumbing.Revision(ref))
+	hash, err := resolveClonedRevision(repo, ref)
 	if err != nil {
 		return fmt.Errorf("resolve ref %q in %s: %w", ref, dep.URL, err)
 	}
 
-	commit, err := repo.CommitObject(*hash)
+	commit, err := repo.CommitObject(hash)
 	if err != nil {
 		return fmt.Errorf("read commit: %w", err)
 	}
@@ -233,6 +230,69 @@ func withTree(ctx context.Context, dep *artifact.GitDependency, fn func(*object.
 	}
 
 	return fn(tree, commit.Hash.String())
+}
+
+// candidateRefs returns the refs a short, fully-qualified, or SHA ref may
+// point at, in a heads-before-tags order. ResolveCommit and
+// resolveClonedRevision both derive their candidates from this list so the
+// ls-remote and clone paths can never disagree on precedence. Note:
+// refs/remotes/* refs resolve in a clone (remote-tracking refs exist
+// locally) but ls-remote never advertises them, so ResolveCommit rejects
+// them — use refs/heads/* instead.
+func candidateRefs(ref string) []string {
+	switch {
+	case ref == "HEAD":
+		return []string{"HEAD"}
+	case strings.HasPrefix(ref, "refs/"):
+		return []string{ref}
+	case artifact.IsValidCommitSHA(ref):
+		return []string{ref}
+	default:
+		return []string{
+			"refs/heads/" + ref,
+			"refs/tags/" + ref,
+		}
+	}
+}
+
+// resolveClonedRevision resolves a ref inside a freshly cloned repository.
+// A clone only creates a local branch for the remote's HEAD; every other
+// branch exists solely as refs/remotes/origin/<name>, and go-git's
+// ResolveRevision does not fall back to remote-tracking refs for short or
+// refs/heads-qualified names — so try those explicitly. Branch candidates
+// are checked before tag candidates and ambiguity is an error, matching
+// ResolveCommit.
+func resolveClonedRevision(repo *gogit.Repository, ref string) (plumbing.Hash, error) {
+	var lastErr error
+	type resolved struct {
+		candidate string
+		hash      plumbing.Hash
+	}
+	var matches []resolved
+	for _, c := range candidateRefs(ref) {
+		names := []string{c}
+		if base, ok := strings.CutPrefix(c, "refs/heads/"); ok {
+			// The local branch exists only for the cloned default; the
+			// remote-tracking ref is the reliable location.
+			names = []string{"refs/remotes/origin/" + base, c}
+		}
+		for _, name := range names {
+			hash, err := repo.ResolveRevision(plumbing.Revision(name))
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			matches = append(matches, resolved{c, *hash})
+			break
+		}
+	}
+	if len(matches) > 1 && matches[0].hash != matches[1].hash {
+		return plumbing.ZeroHash, fmt.Errorf("ref %q is ambiguous (matches both a branch and a tag with different commits); use a fully-qualified ref (refs/heads/%s or refs/tags/%s)", ref, ref, ref)
+	}
+	if len(matches) > 0 {
+		return matches[0].hash, nil
+	}
+	return plumbing.ZeroHash, lastErr
 }
 
 func readManifestFromTree(tree *object.Tree, basePath string) (*artifact.Manifest, error) {

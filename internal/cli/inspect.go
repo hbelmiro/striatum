@@ -19,12 +19,13 @@ func newInspectCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "inspect",
 		Short:   "Display manifest and metadata of a remote artifact",
-		Long:    "Fetches and prints the artifact manifest (name, version, dependencies) without downloading layers. Reference can be a registry, oci:/path:tag, or git:URL@ref.",
+		Long:    "Fetches and prints the artifact manifest (name, version, dependencies) without downloading layers. Reference can be a registry, oci:/path:tag, a git:URL@ref, or a GitHub/GitLab/Bitbucket web URL.",
 		Example: "  striatum inspect localhost:5000/skills/my-skill:1.0.0\n  striatum inspect git:https://github.com/example/skill.git@v1.0.0",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			reference := strings.TrimSpace(args[0])
 
+			reference = normalizeReference(reference)
 			if strings.HasPrefix(reference, "git:") {
 				return inspectGit(cmd, reference)
 			}

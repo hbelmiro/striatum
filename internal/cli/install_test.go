@@ -2826,6 +2826,288 @@ func TestInstall_GitRef_WithCommit_HappyPath(t *testing.T) {
 	}
 }
 
+func TestInstall_GitRef_HeadRef_HappyPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	repoURL := setupGitRepo(t)
+	barePath := strings.TrimPrefix(repoURL, "file://")
+	commitOut, err := exec.Command("git", "-C", barePath, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("rev-parse: %v", err)
+	}
+	headSHA := strings.TrimSpace(string(commitOut))
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	root.SetArgs([]string{"install", "--target", "cursor", "git:" + repoURL + "@HEAD"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install git ref with HEAD ref: %v", err)
+	}
+	if !strings.Contains(out.String(), "Installed") {
+		t.Errorf("output %q", out.String())
+	}
+
+	cursorSkills := filepath.Join(home, ".cursor", "skills", "git-skill")
+	data, err := os.ReadFile(filepath.Join(cursorSkills, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	if !strings.Contains(string(data), "Git Skill") {
+		t.Errorf("SKILL.md = %q, want 'Git Skill'", string(data))
+	}
+
+	entries, err := installer.LoadInstalled()
+	if err != nil {
+		t.Fatalf("load installed: %v", err)
+	}
+	var found bool
+	for _, e := range entries {
+		if e.Name == "git-skill" {
+			found = true
+			if !strings.HasSuffix(e.Registry, "@HEAD") {
+				t.Errorf("registry entry = %q, want suffix @HEAD", e.Registry)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("git-skill not found in installed entries: %+v", entries)
+	}
+
+	cacheDir := installer.CacheDir("Skill", "git-skill", "1.0.0")
+	digest, err := installer.ReadDigest(cacheDir)
+	if err != nil {
+		t.Fatalf("read digest: %v", err)
+	}
+	if digest != headSHA {
+		t.Errorf("digest = %q, want HEAD SHA %q", digest, headSHA)
+	}
+}
+
+func TestInstall_GitRef_HeadRef_ReinstallAfterAdvance(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	repoURL := setupGitRepo(t)
+	barePath := strings.TrimPrefix(repoURL, "file://")
+
+	first := NewRootCommand()
+	first.SetOut(&strings.Builder{})
+	first.SetArgs([]string{"install", "--target", "cursor", "git:" + repoURL + "@HEAD"})
+	if err := first.Execute(); err != nil {
+		t.Fatalf("first install: %v", err)
+	}
+
+	advanceGitRepo(t, repoURL, map[string]string{"SKILL.md": "# Advanced Skill"})
+
+	second := NewRootCommand()
+	second.SetOut(&strings.Builder{})
+	second.SetArgs([]string{"install", "--target", "cursor", "git:" + repoURL + "@HEAD"})
+	if err := second.Execute(); err != nil {
+		t.Fatalf("second install: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, ".cursor", "skills", "git-skill", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	if !strings.Contains(string(data), "Advanced Skill") {
+		t.Errorf("SKILL.md = %q, want content from advanced HEAD", string(data))
+	}
+
+	digest, err := installer.ReadDigest(installer.CacheDir("Skill", "git-skill", "1.0.0"))
+	if err != nil {
+		t.Fatalf("read digest: %v", err)
+	}
+	if want := runGitOut(t, barePath, "git", "rev-parse", "HEAD"); digest != want {
+		t.Errorf("digest = %q, want advanced HEAD SHA %q", digest, want)
+	}
+}
+
+func TestInstall_GitRef_HeadRef_Manifestless_KindPersistence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	repoURL := setupManifestlessGitRepo(t, "skills/handoff", map[string]string{
+		"SKILL.md": "# Handoff Skill",
+	})
+
+	root := NewRootCommand()
+	root.SetOut(&strings.Builder{})
+	root.SetArgs([]string{"install", "--target", "claude", "--kind", "Skill", "git:" + repoURL + "@HEAD#skills/handoff"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install manifestless HEAD ref: %v", err)
+	}
+
+	entries, err := installer.LoadInstalled()
+	if err != nil {
+		t.Fatalf("load installed: %v", err)
+	}
+	var found bool
+	for _, e := range entries {
+		if e.Name == "handoff" {
+			found = true
+			want := "git:" + repoURL + "@HEAD#skills/handoff?kind=Skill"
+			if e.Registry != want {
+				t.Errorf("registry entry = %q, want %q", e.Registry, want)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("handoff not found in installed entries: %+v", entries)
+	}
+}
+
+func TestInstall_ReinstallAll_Manifestless_HeadRef_AfterAdvance(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	repoURL := setupManifestlessGitRepo(t, "skills/handoff", map[string]string{
+		"SKILL.md": "# Handoff Skill v1",
+	})
+
+	root := NewRootCommand()
+	root.SetOut(&strings.Builder{})
+	root.SetArgs([]string{"install", "--target", "claude", "--kind", "Skill", "git:" + repoURL + "@HEAD#skills/handoff"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install manifestless HEAD ref: %v", err)
+	}
+
+	entries, err := installer.LoadInstalled()
+	if err != nil {
+		t.Fatalf("load installed: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("installed entries = %d, want 1", len(entries))
+	}
+	cacheDir := installer.CacheDir(entries[0].Kind, entries[0].Name, entries[0].Version)
+	if err := os.RemoveAll(cacheDir); err != nil {
+		t.Fatalf("evict cache: %v", err)
+	}
+
+	advanceGitRepo(t, repoURL, map[string]string{"skills/handoff/SKILL.md": "# Handoff Skill v2"})
+
+	out := &strings.Builder{}
+	reinstall := NewRootCommand()
+	reinstall.SetOut(out)
+	reinstall.SetArgs([]string{"install", "--reinstall-all"})
+	if err := reinstall.Execute(); err != nil {
+		t.Fatalf("reinstall-all: %v\n%s", err, out.String())
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "skills", "handoff", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "# Handoff Skill v2" {
+		t.Errorf("SKILL.md = %q, want %q", got, "# Handoff Skill v2")
+	}
+
+	// The re-pull must also refresh the cache digest (the install path does;
+	// a missing digest breaks later digest checks).
+	digest, err := installer.ReadDigest(cacheDir)
+	if err != nil {
+		t.Fatalf("read digest after reinstall: %v", err)
+	}
+	barePath := strings.TrimPrefix(repoURL, "file://")
+	if want := runGitOut(t, barePath, "git", "rev-parse", "HEAD"); digest != want {
+		t.Errorf("digest = %q, want advanced HEAD SHA %q", digest, want)
+	}
+}
+
+// TestInstall_WebURL_RoutesToGit pins the command-path wiring: a forge web
+// URL must reach the git branch of runInstall, not the OCI parser. Offline:
+// the repo does not exist, so the git path fails — the assertion is that the
+// error is a git error, not "missing tag".
+func TestInstall_WebURL_RoutesToGit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	root := NewRootCommand()
+	root.SetOut(&strings.Builder{})
+	root.SetArgs([]string{"install", "--target", "claude", "https://github.com/org/repo/tree/main/skills/my-skill"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("install err = nil, want error for nonexistent repo")
+	}
+	if strings.Contains(err.Error(), "missing tag") {
+		t.Errorf("web URL fell through to the OCI parser: %v", err)
+	}
+	if !strings.Contains(err.Error(), "org/repo.git") {
+		t.Errorf("error should surface the normalized git ref, got: %v", err)
+	}
+}
+
+// TestInstall_RootGitManifestWithHeadDep installs a manifest-bearing root
+// whose dependency is a manifestless git repo pinned at HEAD: exercises the
+// resolver git path and the refs/remotes/origin fallback end to end.
+func TestInstall_RootGitManifestWithHeadDep(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("STRIATUM_HOME", home)
+	t.Setenv("HOME", home)
+
+	depURL := setupManifestlessGitRepo(t, "skills/handoff", map[string]string{
+		"SKILL.md": "# Handoff Skill",
+	})
+	barePath := strings.TrimPrefix(depURL, "file://")
+	depSHA := runGitOut(t, barePath, "git", "rev-parse", "HEAD")
+
+	dir := t.TempDir()
+	workDir := filepath.Join(dir, "work")
+	bareDir := filepath.Join(dir, "bare.git")
+	runGit(t, dir, "git", "init", "--bare", "-b", "master", bareDir)
+	runGit(t, dir, "git", "clone", bareDir, workDir)
+	manifest := fmt.Sprintf(`{
+  "apiVersion": "striatum.dev/v1alpha2",
+  "kind": "Skill",
+  "metadata": {"name": "root-skill", "version": "1.0.0"},
+  "spec": {"entrypoint": "SKILL.md", "files": ["SKILL.md"]},
+  "dependencies": [
+    {"source": "git", "url": %q, "ref": "HEAD", "path": "skills/handoff", "kind": "Skill"}
+  ]
+}`, depURL)
+	if err := os.WriteFile(filepath.Join(workDir, "artifact.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "SKILL.md"), []byte("# Root Skill"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workDir, "git", "add", "-A")
+	runGit(t, workDir, "git", "commit", "-m", "init")
+	runGit(t, workDir, "git", "push", "origin", "HEAD")
+
+	out := &strings.Builder{}
+	root := NewRootCommand()
+	root.SetOut(out)
+	root.SetArgs([]string{"install", "--target", "claude", "git:" + setupFileURL(bareDir) + "@master"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("install root with HEAD git dep: %v\n%s", err, out.String())
+	}
+
+	handoff := filepath.Join(home, ".claude", "skills", "handoff", "SKILL.md")
+	data, err := os.ReadFile(handoff)
+	if err != nil {
+		t.Fatalf("read dep SKILL.md: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "# Handoff Skill" {
+		t.Errorf("dep SKILL.md = %q, want %q", got, "# Handoff Skill")
+	}
+
+	digest, err := installer.ReadDigest(installer.CacheDir("Skill", "handoff", depSHA[:7]))
+	if err != nil {
+		t.Fatalf("read dep digest: %v", err)
+	}
+	if digest != depSHA {
+		t.Errorf("dep digest = %q, want HEAD SHA %q", digest, depSHA)
+	}
+}
+
 func TestInstall_Workflow_LocalDir_Claude_HappyPath(t *testing.T) {
 	wfDir := t.TempDir()
 	home := t.TempDir()
@@ -4448,9 +4730,9 @@ func TestInstall_ReinstallAll_ManifestlessGitKind_SurvivesCacheEviction(t *testi
 }
 
 func TestInstall_GitHubWebURL_ReferenceNormalization(t *testing.T) {
-	// Offline wiring check: runInstall normalizes GitHub web URLs to git:
+	// Offline wiring check: runInstall normalizes forge web URLs to git:
 	// references before the git branch runs. Conversion itself is unit-tested
-	// in pkg/registry (TestNormalizeGitHubURL); a full end-to-end install
+	// in pkg/registry (TestNormalizeForgeURL); a full end-to-end install
 	// from a github.com URL needs the network and lives with integration tests.
 	tests := []struct {
 		in   string
@@ -4458,12 +4740,15 @@ func TestInstall_GitHubWebURL_ReferenceNormalization(t *testing.T) {
 	}{
 		{"https://github.com/mattpocock/skills/tree/main/skills/productivity/handoff", "git:https://github.com/mattpocock/skills.git@main#skills/productivity/handoff"},
 		{"https://github.com/mattpocock/skills/blob/main/skills/productivity/handoff/SKILL.md", "git:https://github.com/mattpocock/skills.git@main#skills/productivity/handoff"},
+		{"https://github.com/org/repo", "git:https://github.com/org/repo.git@HEAD"},
+		{"https://gitlab.com/group/subgroup/repo/-/tree/main/docs", "git:https://gitlab.com/group/subgroup/repo.git@main#docs"},
+		{"https://bitbucket.org/org/repo/src/main/docs", "git:https://bitbucket.org/org/repo.git@main#docs"},
 		{"git:https://github.com/org/repo.git@main#sub", "git:https://github.com/org/repo.git@main#sub"},
 		{"oci:/path:tag", "oci:/path:tag"},
 	}
 	for _, tt := range tests {
-		if got := normalizeInstallReference(tt.in); got != tt.want {
-			t.Errorf("normalizeInstallReference(%q) = %q, want %q", tt.in, got, tt.want)
+		if got := normalizeReference(tt.in); got != tt.want {
+			t.Errorf("normalizeReference(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 }

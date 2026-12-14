@@ -279,17 +279,18 @@ func isLocalDirRef(reference string) bool {
 	return err == nil && info.IsDir()
 }
 
-// normalizeInstallReference converts GitHub web URLs (tree/blob paths) to
-// git: references. All other references pass through unchanged.
-func normalizeInstallReference(reference string) string {
-	if normalized, ok := registry.NormalizeGitHubURL(reference); ok {
+// normalizeReference converts forge web URLs (GitHub, GitLab, Bitbucket;
+// bare repo, tree, or blob paths) to git: references. All other references
+// pass through unchanged. install and inspect share it.
+func normalizeReference(reference string) string {
+	if normalized, ok := registry.NormalizeForgeURL(reference); ok {
 		return normalized
 	}
 	return reference
 }
 
 func runInstall(cmd *cobra.Command, reference, target, projectPath string, force, allExistingProjects bool, kind string) error {
-	reference = normalizeInstallReference(reference)
+	reference = normalizeReference(reference)
 	if isLocalDirRef(reference) {
 		return runLocalInstall(cmd, reference, target, projectPath, force, allExistingProjects, kind)
 	}
@@ -379,13 +380,8 @@ func runInstall(cmd *cobra.Command, reference, target, projectPath string, force
 				return fmt.Errorf("cache git artifact: %w", err)
 			}
 			_ = os.RemoveAll(stagingDir)
-			gitBack := &gitbackend.Backend{}
-			commit, err := gitBack.ResolveCommit(ctx, gitDep)
-			if err != nil {
-				return fmt.Errorf("resolve git commit for cache digest: %w", err)
-			}
-			if err := installer.WriteDigest(cacheDir, commit); err != nil {
-				return fmt.Errorf("write cache digest: %w", err)
+			if err := writeGitCacheDigest(ctx, gitDep, cacheDir); err != nil {
+				return err
 			}
 		} else {
 			if !strings.Contains(reference, "/") && !strings.HasPrefix(reference, "oci:") {
@@ -1206,7 +1202,30 @@ func repullToCache(ctx context.Context, sourceRef, cacheDir, name string) error 
 	if _, err := os.Stat(created); err != nil {
 		return fmt.Errorf("expected artifact directory %q after pull (artifact metadata.name may differ from installed name %q): %w", created, name, err)
 	}
-	return atomicReplaceCacheDir(created, cacheDir)
+	if err := atomicReplaceCacheDir(created, cacheDir); err != nil {
+		return err
+	}
+	// The install path writes the cache digest right after pulling; a
+	// re-pull must too, or later digest checks see a missing digest file.
+	// Git only: an OCI locator re-pulled here goes through the cache-first
+	// digest logic elsewhere, and ResolveDigest needs the live target.
+	if gitDep, ok := loc.(*artifact.GitDependency); ok {
+		return writeGitCacheDigest(ctx, gitDep, cacheDir)
+	}
+	return nil
+}
+
+// writeGitCacheDigest resolves the dependency's commit and stores it as the
+// cache digest, so later digest checks can compare against the remote.
+func writeGitCacheDigest(ctx context.Context, gitDep *artifact.GitDependency, cacheDir string) error {
+	commit, err := (&gitbackend.Backend{}).ResolveCommit(ctx, gitDep)
+	if err != nil {
+		return fmt.Errorf("resolve git commit for cache digest: %w", err)
+	}
+	if err := installer.WriteDigest(cacheDir, commit); err != nil {
+		return fmt.Errorf("write cache digest: %w", err)
+	}
+	return nil
 }
 
 // buildRequired returns a map of kind|name -> version for installed entries in the given scope.
