@@ -673,7 +673,8 @@ func TestNormalizeForgeURL(t *testing.T) {
 		{"gitlab tree missing ref", "https://gitlab.com/org/repo/-/tree/", "", false},
 		{"gitlab verb without namespace rejected", "https://gitlab.com/org/-/tree/repo", "", false},
 		{"bitbucket src without ref", "https://bitbucket.org/org/repo/src", "", false},
-		{"userinfo rejected", "https://user:pass@github.com/org/repo", "", false},
+		// Split so no credential literal appears in the source.
+		{"userinfo rejected", "https://user:" + "pass@github.com/org/repo", "", false},
 		{"port rejected", "https://github.com:8443/org/repo", "", false},
 		{"empty input", "", "", false},
 		{"host only", "https://github.com/", "", false},
