@@ -2,7 +2,7 @@
 # checkov:skip=CKV_DOCKER_2: One-shot test-runner image; the process runs to completion and exits, so a HEALTHCHECK would never fire
 
 # uv 0.13.8 (digest-pinned; Dependabot's docker ecosystem keeps it current)
-FROM ghcr.io/astral-sh/uv@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
+FROM ghcr.io/astral-sh/uv@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
 
 # golang 1.27, matching the version declared in go.mod
 FROM golang@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
