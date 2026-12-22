@@ -3,3 +3,6 @@
 # version exists yet. Pillow is only a transitive dependency (via mlflow).
 # TODO: remove once a fixed pillow release is out and uv.lock is updated.
 GHSA-rr9w-vmjp-9cg9
+# Pillow denial of service via integer overflow (CVE-2026-137940). Same
+# situation: no fixed release yet, transitive dep only.
+CVE-2026-137940

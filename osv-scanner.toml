@@ -6,5 +6,5 @@ id = "GHSA-rr9w-vmjp-9cg9"
 # Affects pillow 13.0.0, the latest release on PyPI; no fixed version exists yet.
 # Pillow is only a transitive dependency (via mlflow).
 # TODO: remove once a fixed pillow release is out and uv.lock is updated.
-ignoreUntil = "2027-01-01"
+ignoreUntil = "2027-01-01T00:00:00Z"
 reason = "No fixed pillow release available; transitive dep only"
