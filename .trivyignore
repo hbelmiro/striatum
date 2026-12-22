@@ -6,3 +6,7 @@ GHSA-rr9w-vmjp-9cg9
 # Pillow denial of service via integer overflow (CVE-2026-137940). Same
 # situation: no fixed release yet, transitive dep only.
 CVE-2026-137940
+# Trivy misconfig DS-0026 (no HEALTHCHECK): one-shot test-runner image in
+# examples/docker; the process runs to completion and exits, so a HEALTHCHECK
+# would never fire. Same rationale as the checkov skip in that Dockerfile.
+AVD-DS-0026
