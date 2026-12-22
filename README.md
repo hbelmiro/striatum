@@ -98,7 +98,7 @@ Artifacts can declare OCI and Git dependencies. During `pack` and `pull`, Striat
 | Field                   | Description                                        |
 |-------------------------|----------------------------------------------------|
 | `apiVersion`            | Schema version (currently `striatum.dev/v1alpha2`) |
-| `kind`                  | `Skill`, `Prompt`, or `Workflow`                   |
+| `kind`                  | `Skill`, `Prompt`, `Workflow`, or `Memory`         |
 | `metadata.name`         | Artifact name (required)                           |
 | `metadata.version`      | Semver version (required)                          |
 | `metadata.description`  | Short description                                  |
@@ -228,7 +228,7 @@ striatum inspect git:https://github.com/example/skill.git@v1.0.0
 
 Pull and install an artifact into the appropriate target directory. The artifact kind is auto-detected from the manifest. Accepts a registry reference, `oci:/path:tag`, a `git:` reference, or a local directory path.
 
-Workflows install to `~/.claude/workflows/<name>/`, Skills and Prompts to the target's skills or prompts directory.
+Workflows install to `~/.claude/workflows/<name>/`, Skills and Prompts to the target's skills or prompts directory. Memory artifacts require `--target claude` plus `--project` or `--all-existing-projects`, and install into the project's memory directory (see [Memory artifacts](#memory-artifacts)).
 
 Git references can point at repos without an `artifact.json`. When the path contains a `SKILL.md`, the kind is inferred as Skill and `SKILL.md` becomes the entrypoint. The name comes from the path segment (or the repo name at the repo root), and the version is the short SHA of the commit the ref resolved to. Use `--kind` when the kind cannot be inferred. Repos that do contain `artifact.json` install exactly as before.
 
@@ -258,13 +258,14 @@ Digest-only references (`registry/repository@sha256:...`, e.g. the output of `pu
 
 Installing an exported image (see [Self-contained images](#self-contained-images)) pulls the bundled dependency closure as one unit: dependencies are not re-resolved from their original sources, the payload is cached under the isolated `~/.striatum/cache/self-contained/` directory (never mixed with ordinary cache entries), and `--reinstall-all` re-pulls it by its immutable digest reference even if the original tag has moved.
 
-| Flag              | Description                                                                          |
-|-------------------|--------------------------------------------------------------------------------------|
-| `-t`, `--target`  | Install target: `cursor`, `claude`, or `codex` (required)                            |
-| `--project`       | Project path for project-level install                                               |
-| `--kind`          | Artifact kind for manifestless `git:` refs or local directories when inference fails |
-| `--force`         | Overwrite conflicting versions                                                       |
-| `--reinstall-all` | Replay all entries from the install database                                         |
+| Flag                      | Description                                                                                                                 |
+|---------------------------|-----------------------------------------------------------------------------------------------------------------------------|
+| `-t`, `--target`          | Install target: `cursor`, `claude`, or `codex` (required)                                                                   |
+| `--project`               | Project path for project-level install                                                                                      |
+| `--kind`                  | Artifact kind for manifestless `git:` refs or local directories when inference fails                                        |
+| `--force`                 | Overwrite conflicting versions                                                                                              |
+| `--all-existing-projects` | Install Memory artifacts to all existing Claude Code project directories (Memory only; mutually exclusive with `--project`) |
+| `--reinstall-all`         | Replay all entries from the install database                                                                                |
 
 ### uninstall
 
@@ -275,11 +276,12 @@ striatum uninstall --target claude my-skill
 striatum uninstall --target claude --kind Workflow my-workflow
 ```
 
-| Flag             | Description                                                            |
-|------------------|------------------------------------------------------------------------|
-| `-t`, `--target` | Uninstall from target: `cursor` or `claude` (required)                 |
-| `-k`, `--kind`   | Artifact kind filter; required when multiple kinds share the same name |
-| `--project`      | Project path (match project-level install)                             |
+| Flag                      | Description                                                                                |
+|---------------------------|--------------------------------------------------------------------------------------------|
+| `-t`, `--target`          | Uninstall from target: `cursor`, `claude`, or `codex` (required)                           |
+| `-k`, `--kind`            | Artifact kind filter; required when multiple kinds share the same name                     |
+| `--project`               | Project path (match project-level install)                                                 |
+| `--all-existing-projects` | Uninstall Memory artifacts from all existing Claude Code project directories (Memory only) |
 
 ### list
 
@@ -354,6 +356,32 @@ striatum init --name thorough-review --kind Workflow --entrypoint review.js
 striatum pack
 striatum push quay.io/my-org/thorough-review:1.0.0
 striatum install --target claude quay.io/my-org/thorough-review:1.0.0
+```
+
+## Memory artifacts
+
+Memory artifacts are [Claude Code memory](https://docs.anthropic.com/en/docs/claude-code/memory) files that agents load as persistent background context. A Memory artifact bundles one or more Markdown files, optionally with YAML frontmatter; files without frontmatter install but get no `MEMORY.md` index entry:
+
+```markdown
+---
+name: feedback-testing
+description: How the team tests changes before merging
+---
+
+Team members require a full test run before merge...
+```
+
+Within frontmatter, `name` is required for the file to be indexed; `description` is optional. Each indexed file gets a line in the project's `MEMORY.md`, in the form `- [Title](path)` followed by `— description` when a description is set, where `Title` is the frontmatter `name` with hyphens replaced by spaces and each word capitalized (e.g. `feedback-testing` becomes `Feedback Testing`). Claude Code picks the indexed files up through the `MEMORY.md` index just like memories it creates itself. Install copies exactly the files listed in `spec.files` (`artifact.json` is not part of the payload) into the target project's memory directory, `~/.claude/projects/<project-slug>/memory/<name>/`. `<project-slug>` is the Claude Code project directory name: the project path's git root (or the absolute path when not inside a git repo) with non-alphanumeric characters replaced by `-`. Uninstall removes both the files and their index entries.
+
+Memory artifacts require `--target claude` and either `--project <path>` (install into that project's memory directory) or `--all-existing-projects` (install into every existing Claude Code project directory); the two flags are mutually exclusive. After install, Striatum validates `[[name]]` links in the installed files against the `name` frontmatter of any memory file in the project's memory directory and prints a warning for each link with no matching name.
+
+Example flow:
+
+```bash
+striatum init --name team-conventions --kind Memory --entrypoint feedback_testing.md
+striatum pack
+striatum push quay.io/my-org/team-conventions:1.0.0
+striatum install --target claude --project . quay.io/my-org/team-conventions:1.0.0
 ```
 
 ## Contributing
