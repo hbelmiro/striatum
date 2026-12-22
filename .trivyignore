@@ -1,4 +1,12 @@
-# examples/docker/Dockerfile is a one-shot test-runner image: the process runs
-# to completion and exits, so a HEALTHCHECK would never fire (mirrors the
-# checkov:skip=CKV_DOCKER_2 on the Dockerfile).
-DS-0026
+# Pillow ImageMath integer division/modulo hardware exception (GHSA-rr9w-vmjp-9cg9)
+# Medium, CVSS 5.7. Affects pillow 13.0.0, the latest release on PyPI; no fixed
+# version exists yet. Pillow is only a transitive dependency (via mlflow).
+# TODO: remove once a fixed pillow release is out and uv.lock is updated.
+GHSA-rr9w-vmjp-9cg9
+# Pillow denial of service via integer overflow (CVE-2026-137940). Same
+# situation: no fixed release yet, transitive dep only.
+CVE-2026-137940
+# Trivy misconfig DS-0026 (no HEALTHCHECK): one-shot test-runner image in
+# examples/docker; the process runs to completion and exits, so a HEALTHCHECK
+# would never fire. Same rationale as the checkov skip in that Dockerfile.
+AVD-DS-0026
