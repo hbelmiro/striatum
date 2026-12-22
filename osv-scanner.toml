@@ -1,0 +1,10 @@
+# osv-scanner configuration for MegaLinter (REPOSITORY_OSV_SCANNER).
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+# Pillow ImageMath integer division/modulo hardware exception. Medium, CVSS 5.7.
+# Affects pillow 13.0.0, the latest release on PyPI; no fixed version exists yet.
+# Pillow is only a transitive dependency (via mlflow).
+# TODO: remove once a fixed pillow release is out and uv.lock is updated.
+ignoreUntil = "2027-01-01"
+reason = "No fixed pillow release available; transitive dep only"
