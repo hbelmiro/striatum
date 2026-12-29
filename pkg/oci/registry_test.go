@@ -148,6 +148,66 @@ func (s *stubCredStore) Put(_ context.Context, _ string, _ auth.Credential) erro
 
 func (s *stubCredStore) Delete(_ context.Context, _ string) error { return nil }
 
+// Credentials stored for a host's default port must not be sent to a
+// different port on the same host.
+func TestLookupCredentials_noCrossPortLeak(t *testing.T) {
+	want := auth.Credential{Username: "u", Password: "p"}
+	store := &stubCredStore{
+		hit: map[string]auth.Credential{
+			"reg":                  want,
+			"https://reg/v1/":      want,
+			"https://reg/":         want,
+			"registry-1.docker.io": want,
+			"https://quay.io/v1/":  want,
+			"https://quay.io/":     want,
+		},
+	}
+	for _, hp := range []string{"reg:5000", "quay.io:8443"} {
+		got, err := lookupCredentials(context.Background(), store, hp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != auth.EmptyCredential {
+			t.Errorf("lookupCredentials(%q) = %+v, want empty credential (no cross-port leak)", hp, got)
+		}
+	}
+}
+
+// Positive control: a credential stored for the exact host:port is returned.
+func TestLookupCredentials_exactHostPortReturned(t *testing.T) {
+	want := auth.Credential{Username: "u", Password: "p"}
+	store := &stubCredStore{
+		hit: map[string]auth.Credential{
+			"reg:5000": want,
+		},
+	}
+	got, err := lookupCredentials(context.Background(), store, "reg:5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("lookupCredentials = %+v, want %+v", got, want)
+	}
+}
+
+// Explicit default ports behave like the bare host: a credential stored for
+// "quay.io" authenticates "quay.io:443" (but never "quay.io:8443").
+func TestLookupCredentials_defaultPortUsesBareHostCred(t *testing.T) {
+	want := auth.Credential{Username: "u", Password: "p"}
+	store := &stubCredStore{
+		hit: map[string]auth.Credential{
+			"quay.io": want,
+		},
+	}
+	got, err := lookupCredentials(context.Background(), store, "quay.io:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("lookupCredentials(quay.io:443) = %+v, want %+v (default port should use bare-host credential)", got, want)
+	}
+}
+
 func TestLookupCredentials_triesAlternateDockerKeys(t *testing.T) {
 	want := auth.Credential{Username: "u", Password: "p"}
 	store := &stubCredStore{

@@ -16,11 +16,18 @@ const (
 )
 
 // CacheRoot returns the striatum config root (~/.striatum or STRIATUM_HOME).
+// A relative STRIATUM_HOME is resolved against the process working directory,
+// so the cache location stays stable even if the process changes cwd later.
 // If STRIATUM_HOME is unset and os.UserHomeDir() fails, it falls back to ".striatum"
 // (relative to the current working directory) and prints a warning to stderr.
 // Callers in constrained environments should set STRIATUM_HOME explicitly.
 func CacheRoot() string {
 	if s := os.Getenv("STRIATUM_HOME"); s != "" {
+		if !filepath.IsAbs(s) {
+			if abs, err := filepath.Abs(s); err == nil {
+				return abs
+			}
+		}
 		return s
 	}
 	home, err := os.UserHomeDir()

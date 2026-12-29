@@ -1517,3 +1517,57 @@ func TestValidateLocal_InvalidPath_Absolute(t *testing.T) {
 		t.Errorf("error %q should contain 'invalid file path'", err.Error())
 	}
 }
+
+func TestValidate_UnsafeNamesAndVersions(t *testing.T) {
+	for _, tc := range []struct{ name, version string }{
+		{"../escape", "1.0.0"},
+		{"a/b", "1.0.0"},
+		{`a\b`, "1.0.0"},
+		{".", "1.0.0"},
+		{"ok-name", "../etc"},
+		{"ok-name", "1/0"},
+		{"ok-name", "."},
+		{"ok-name", "   "},
+		{"", "1.0.0"},
+	} {
+		m := &Manifest{
+			APIVersion: SupportedAPIVersion,
+			Kind:       "Skill",
+			Metadata:   Metadata{Name: tc.name, Version: tc.version},
+			Spec:       Spec{Entrypoint: "SKILL.md", Files: []string{"SKILL.md"}},
+		}
+		if err := Validate(m); err == nil {
+			t.Errorf("Validate(name=%q, version=%q) want error, got nil", tc.name, tc.version)
+		}
+	}
+}
+
+func TestValidate_ArtifactJSONInFilesRejected(t *testing.T) {
+	for _, f := range []string{"artifact.json", "Artifact.JSON"} {
+		m := &Manifest{
+			APIVersion: SupportedAPIVersion,
+			Kind:       "Skill",
+			Metadata:   Metadata{Name: "my-skill", Version: "1.0.0"},
+			Spec:       Spec{Entrypoint: "SKILL.md", Files: []string{"SKILL.md", f}},
+		}
+		if err := Validate(m); err == nil {
+			t.Errorf("Validate with %q in spec.files want error, got nil", f)
+		}
+	}
+}
+
+func TestValidate_ArtifactJSONVariantsInFilesRejected(t *testing.T) {
+	// Variants that sanitize to artifact.json at Pull time must be rejected
+	// at pack time too, or the packed image would be permanently unpullable.
+	for _, f := range []string{"./artifact.json", " artifact.json", "sub/../artifact.json"} {
+		m := &Manifest{
+			APIVersion: SupportedAPIVersion,
+			Kind:       "Skill",
+			Metadata:   Metadata{Name: "my-skill", Version: "1.0.0"},
+			Spec:       Spec{Entrypoint: "SKILL.md", Files: []string{"SKILL.md", f}},
+		}
+		if err := Validate(m); err == nil {
+			t.Errorf("Validate with %q in spec.files want error, got nil", f)
+		}
+	}
+}

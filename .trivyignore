@@ -2,10 +2,10 @@
 # Medium, CVSS 5.7. Affects pillow 13.0.0, the latest release on PyPI; no fixed
 # version exists yet. Pillow is only a transitive dependency (via mlflow).
 # TODO: remove once a fixed pillow release is out and uv.lock is updated.
-GHSA-rr9w-vmjp-9cg9
+GHSA-rr9w-vmjp-9cg9 # exp:2027-04-01
 # Pillow denial of service via integer overflow (CVE-2026-137940). Same
 # situation: no fixed release yet, transitive dep only.
-CVE-2026-137940
+CVE-2026-137940 # exp:2027-04-01
 # Trivy misconfig DS-0026 (no HEALTHCHECK): one-shot test-runner image in
 # examples/docker; the process runs to completion and exits, so a HEALTHCHECK
 # would never fire. Same rationale as the checkov skip in that Dockerfile.

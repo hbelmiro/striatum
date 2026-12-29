@@ -53,20 +53,29 @@ func credentialServerCandidates(hostport string) []string {
 		out = append(out, s)
 	}
 
+	// Only host:port itself is tried when a non-default port is present:
+	// credentials stored for a host's default port (or another port) must
+	// not be sent to a different service on the same host. Explicit default
+	// ports (443, 80) are treated as the bare host.
 	add(hp)
-	if bare := bareHost(hp); bare != hp {
-		add(bare)
-	}
+	bare := bareHost(hp)
+	hasPort := bare != hp
+	_, port, splitErr := net.SplitHostPort(hp)
+	defaultPort := hasPort && splitErr == nil && (port == "443" || port == "80")
 
-	if bareHost(hp) == "registry-1.docker.io" {
+	if (!hasPort || defaultPort) && bare == "registry-1.docker.io" {
 		add("docker.io")
 		add("https://index.docker.io/v1/")
 	}
 
+	if !hasPort || defaultPort {
+		add(bare)
+		add("https://" + bare + "/v1/")
+		add("https://" + bare + "/")
+	}
+
 	add("https://" + hp + "/v1/")
-	add("https://" + bareHost(hp) + "/v1/")
 	add("https://" + hp + "/")
-	add("https://" + bareHost(hp) + "/")
 
 	return out
 }

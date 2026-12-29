@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hbelmiro/striatum/internal/testsys"
 	"github.com/hbelmiro/striatum/pkg/artifact"
 	"github.com/hbelmiro/striatum/pkg/installer"
 	"github.com/hbelmiro/striatum/pkg/oci"
@@ -4750,5 +4751,36 @@ func TestInstall_GitHubWebURL_ReferenceNormalization(t *testing.T) {
 		if got := normalizeReference(tt.in); got != tt.want {
 			t.Errorf("normalizeReference(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+func TestCopyLocalToCache_MasksInsecureMode(t *testing.T) {
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "SKILL.md")
+	if err := os.WriteFile(srcFile, []byte("# x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(srcFile, 0o7777); err != nil {
+		t.Fatal(err)
+	}
+	restoreUmask := testsys.Umask(0o000)
+	defer restoreUmask()
+
+	m := &artifact.Manifest{
+		APIVersion: artifact.SupportedAPIVersion,
+		Kind:       "Skill",
+		Metadata:   artifact.Metadata{Name: "my-skill", Version: "1.0.0"},
+		Spec:       artifact.Spec{Entrypoint: "SKILL.md", Files: []string{"SKILL.md"}},
+	}
+	cacheDir := t.TempDir()
+	if err := copyLocalToCache(srcDir, cacheDir, m); err != nil {
+		t.Fatalf("copyLocalToCache: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(cacheDir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode(); perm&0o7000 != 0 || perm.Perm()&0o022 != 0 {
+		t.Errorf("cached mode = %o, want group/world write and set*id bits stripped", perm)
 	}
 }

@@ -385,6 +385,20 @@ func Load(path string) (*Manifest, error) {
 	return &m, nil
 }
 
+// validateSafePathComponent rejects name/version values that could escape the
+// cache or install target directories when joined into a path (mirrors the
+// check pkg/oci applies at Pull time, so unsafe names fail at pack time
+// instead of making an artifact permanently unpullable).
+func validateSafePathComponent(label, s string) error {
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("%s is required and must be non-empty", label)
+	}
+	if s == "." || strings.ContainsAny(s, "/\\") || strings.Contains(s, "..") {
+		return fmt.Errorf("unsafe %s %q: must not be '.', must not contain path separators or '..'", label, s)
+	}
+	return nil
+}
+
 // Validate checks schema correctness (required fields, apiVersion, kind, entrypoint in files, dependencies).
 func Validate(m *Manifest) error {
 	if m == nil {
@@ -396,11 +410,11 @@ func Validate(m *Manifest) error {
 	if !supportedKinds[m.Kind] {
 		return fmt.Errorf("unsupported kind %q; supported: %s", m.Kind, supportedKindsList())
 	}
-	if strings.TrimSpace(m.Metadata.Name) == "" {
-		return errors.New("metadata.name is required and must be non-empty")
+	if err := validateSafePathComponent("metadata.name", m.Metadata.Name); err != nil {
+		return err
 	}
-	if strings.TrimSpace(m.Metadata.Version) == "" {
-		return errors.New("metadata.version is required and must be non-empty")
+	if err := validateSafePathComponent("metadata.version", m.Metadata.Version); err != nil {
+		return err
 	}
 	if strings.TrimSpace(m.Spec.Entrypoint) == "" {
 		return errors.New("spec.entrypoint is required and must be non-empty")
@@ -410,6 +424,14 @@ func Validate(m *Manifest) error {
 	}
 	fileSet := make(map[string]bool)
 	for _, f := range m.Spec.Files {
+		// artifact.json is reserved for the config blob; packing it as a
+		// layer would produce an image Pull rejects (reserved layer title).
+		// Compare against the same sanitized form Pull checks, so variants
+		// like "./artifact.json" cannot slip past pack and strand the image.
+		safeName := filepath.Clean(filepath.FromSlash(strings.TrimSpace(f)))
+		if strings.EqualFold(safeName, "artifact.json") {
+			return fmt.Errorf("spec.files must not contain %q: it is reserved for the artifact manifest", f)
+		}
 		fileSet[f] = true
 	}
 	if !fileSet[m.Spec.Entrypoint] {

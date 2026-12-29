@@ -743,7 +743,7 @@ func copyLocalToCache(srcDir, cacheDir string, m *artifact.Manifest) error {
 		if err != nil {
 			return fmt.Errorf("stat artifact.json: %w", err)
 		}
-		if err := os.WriteFile(filepath.Join(cacheDir, "artifact.json"), data, manifestInfo.Mode()); err != nil {
+		if err := os.WriteFile(filepath.Join(cacheDir, "artifact.json"), data, manifestInfo.Mode().Perm()&0o755); err != nil {
 			return fmt.Errorf("write artifact.json: %w", err)
 		}
 	} else if errors.Is(statErr, os.ErrNotExist) {
@@ -786,7 +786,7 @@ func copyLocalToCache(srcDir, cacheDir string, m *artifact.Manifest) error {
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", f, err)
 		}
-		if err := os.WriteFile(dst, srcData, info.Mode()); err != nil {
+		if err := os.WriteFile(dst, srcData, info.Mode().Perm()&0o755); err != nil {
 			return fmt.Errorf("write %s: %w", f, err)
 		}
 		// jscpd:ignore-end

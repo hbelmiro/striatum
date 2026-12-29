@@ -3,7 +3,9 @@ package installer
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 )
 
@@ -61,18 +63,74 @@ func Targets(target, projectPath, kind string) (string, error) {
 }
 
 // InstallToTarget copies the contents of cacheDir to targetDir/name/ (creates or overwrites).
+// The copy is staged in a sibling temp dir and swapped in via a backup rename,
+// so a failure at any point does not leave a partial install and does not
+// destroy a previously installed artifact.
 func InstallToTarget(cacheDir, targetDir, name string) error {
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return err
 	}
-	dest := filepath.Join(targetDir, name)
-	if err := os.RemoveAll(dest); err != nil {
+	return stageAndSwap(filepath.Join(targetDir, name), name+".staging-", func(staging string) error {
+		return copyDir(cacheDir, staging)
+	})
+}
+
+// stageAndSwap copies into a fresh sibling staging dir of dest (random name,
+// so a fixed "<name>.staging" cannot collide with a legitimately installed
+// artifact of that name or break concurrent installs), fixes its mode, and
+// swaps it into place via backup rename. Staging is cleaned on any failure.
+func stageAndSwap(dest, stagingPattern string, copy func(staging string) error) error {
+	staging, err := os.MkdirTemp(filepath.Dir(dest), stagingPattern+"*")
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
+	if err := copy(staging); err != nil {
+		_ = os.RemoveAll(staging)
 		return err
 	}
-	return copyDir(cacheDir, dest)
+	if err := os.Chmod(staging, 0o755); err != nil {
+		_ = os.RemoveAll(staging)
+		return fmt.Errorf("set staged install mode: %w", err)
+	}
+	if err := swapIntoPlace(staging, dest); err != nil {
+		_ = os.RemoveAll(staging)
+		return err
+	}
+	return nil
+}
+
+// swapIntoPlace replaces dest with staging using a backup rename: dest is
+// moved aside first, staging is renamed in, and only then is the backup
+// removed. On a returned error the backup is restored, so dest is never left
+// missing. Two caveats by construction: a hard crash between the two renames
+// leaves dest missing with the old install in a "<name>.backup-*" sibling
+// (rename over an existing dir is not atomically possible in Go), and
+// concurrent installs of the same artifact are not serialized.
+func swapIntoPlace(staging, dest string) error {
+	backup, err := os.MkdirTemp(filepath.Dir(dest), filepath.Base(dest)+".backup-*")
+	if err != nil {
+		return err
+	}
+	// MkdirTemp created the backup dir; RemoveAll so Rename can replace it.
+	_ = os.RemoveAll(backup)
+	if _, statErr := os.Lstat(dest); statErr == nil {
+		if err := os.Rename(dest, backup); err != nil {
+			return fmt.Errorf("move existing install aside: %w", err)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if err := os.Rename(staging, dest); err != nil {
+		// Roll back: restore the old install.
+		if _, restoreStatErr := os.Lstat(backup); restoreStatErr == nil {
+			if restoreErr := os.Rename(backup, dest); restoreErr != nil {
+				return fmt.Errorf("swap staged install into place: %w (previous install left at %s: %v)", err, backup, restoreErr)
+			}
+		}
+		return fmt.Errorf("swap staged install into place: %w", err)
+	}
+	_ = os.RemoveAll(backup)
+	return nil
 }
 
 // RemoveFromTarget removes the directory targetDir/name. Returns nil if it does not exist.
@@ -135,19 +193,39 @@ func RemoveWorkflowSymlink(targetDir, name string) error {
 	return os.Remove(linkPath)
 }
 
-func copyDir(src, dst string) error {
-	entries, err := os.ReadDir(src)
+// copyDir copies the tree rooted at cacheDir into dst. All reads go through
+// an os.Root of the cache, so symlinks (including intermediate-directory
+// swaps) cannot escape it, and opens are nonblocking on Unix so a swapped-in
+// FIFO cannot hang the install.
+func copyDir(cacheDir, dst string) error {
+	root, err := os.OpenRoot(cacheDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return copyTree(root, ".", dst)
+}
+
+func copyTree(root *os.Root, rel, dst string) error {
+	// Nonblocking open here too: a directory entry swapped for a FIFO
+	// between the parent ReadDir and this open must not hang the install.
+	fh, err := rootOpenNonBlock(root, rel)
+	if err != nil {
+		return err
+	}
+	entries, err := fh.ReadDir(-1)
+	fh.Close()
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		srcPath := filepath.Join(src, e.Name())
+		srcRel := path.Join(rel, e.Name())
 		dstPath := filepath.Join(dst, e.Name())
 		if e.IsDir() {
 			if err := os.MkdirAll(dstPath, 0o755); err != nil {
 				return err
 			}
-			if err := copyDir(srcPath, dstPath); err != nil {
+			if err := copyTree(root, srcRel, dstPath); err != nil {
 				return err
 			}
 		} else {
@@ -155,11 +233,30 @@ func copyDir(src, dst string) error {
 			if err != nil {
 				return err
 			}
-			data, err := os.ReadFile(srcPath)
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("refusing to install %s: not a regular file (mode %s); cached artifacts must contain only directories and regular files", srcRel, info.Mode())
+			}
+			f, err := rootOpenNonBlock(root, srcRel)
 			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(dstPath, data, info.Mode()); err != nil {
+			// Re-check on the open file to narrow the race between the
+			// regular-file check above and the read (TOCTOU).
+			finfo, err := f.Stat()
+			if err != nil {
+				f.Close()
+				return err
+			}
+			if !finfo.Mode().IsRegular() {
+				f.Close()
+				return fmt.Errorf("refusing to install %s: not a regular file (mode %s)", srcRel, finfo.Mode())
+			}
+			data, err := io.ReadAll(f)
+			f.Close()
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(dstPath, data, finfo.Mode().Perm()&0o755); err != nil {
 				return err
 			}
 		}

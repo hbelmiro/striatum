@@ -68,11 +68,18 @@ func RemoveMemoryIndexEntries(memoryMDPath, artifactName string) error {
 
 // BuildMemoryIndexEntries reads spec files from cacheDir, parses their
 // frontmatter, and returns MEMORY.md index entries for files that have valid
-// frontmatter. Files without frontmatter are silently skipped.
+// frontmatter. Files without frontmatter are silently skipped. Reads go
+// through the cache root (symlinks and escaping paths rejected), matching
+// the confinement InstallMemoryToTarget applies.
 func BuildMemoryIndexEntries(cacheDir, artifactName string, specFiles []string) []MemoryIndexEntry {
 	var entries []MemoryIndexEntry
+	cacheRoot, err := os.OpenRoot(cacheDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = cacheRoot.Close() }()
 	for _, f := range specFiles {
-		data, err := os.ReadFile(filepath.Join(cacheDir, filepath.FromSlash(f)))
+		data, _, err := readSpecFile(cacheRoot, f)
 		if err != nil {
 			continue
 		}
