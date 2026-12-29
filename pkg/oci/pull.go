@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"oras.land/oras-go/v2"
-	"oras.land/oras-go/v2/content"
 )
 
 // safeLayerPath sanitizes a layer filename for extraction: rejects absolute
@@ -29,12 +28,27 @@ func safeLayerPath(name string) (string, error) {
 	return cleaned, nil
 }
 
+// safeArtifactName rejects artifact names from a remote manifest that could
+// escape outputDir when joined. Callers that resolve dependencies validate
+// names earlier, but Pull is an exported API and must not trust its callers.
+func safeArtifactName(name string) error {
+	n := strings.TrimSpace(name)
+	if n == "" || n == "." || strings.ContainsAny(n, "/\\") || strings.Contains(n, "..") {
+		return fmt.Errorf("unsafe artifact name %q: must be non-empty and must not contain path separators or '..'", name)
+	}
+	return nil
+}
+
 // Pull fetches the artifact from the target for the given reference and
 // extracts it to outputDir/<artifact-name>/ (artifact.json plus all layer files).
 func Pull(ctx context.Context, target oras.ReadOnlyTarget, ref string, outputDir string) error {
 	manifest, m, configBytes, err := loadArtifactFromOCI(ctx, target, ref)
 	if err != nil {
 		return fmt.Errorf("read artifact manifest: %w", err)
+	}
+
+	if err := safeArtifactName(m.Metadata.Name); err != nil {
+		return err
 	}
 
 	artifactPath := filepath.Join(outputDir, m.Metadata.Name)
@@ -55,7 +69,14 @@ func Pull(ctx context.Context, target oras.ReadOnlyTarget, ref string, outputDir
 		if err != nil {
 			return fmt.Errorf("layer name %q: %w", name, err)
 		}
-		data, err := content.FetchAll(ctx, target, layer)
+		// A hostile layer must not be able to overwrite the config-derived
+		// artifact.json written above with a smuggled manifest. The check
+		// runs on the sanitized name: variants like "./artifact.json" or
+		// "artifact.json " clean to artifact.json and must be caught too.
+		if strings.EqualFold(safeName, "artifact.json") {
+			return fmt.Errorf("layer name %q is reserved", name)
+		}
+		data, err := fetchAllCapped(ctx, target, layer)
 		if err != nil {
 			return fmt.Errorf("fetch layer %q: %w", name, err)
 		}

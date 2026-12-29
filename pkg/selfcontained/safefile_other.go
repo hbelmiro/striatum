@@ -5,7 +5,6 @@ package selfcontained
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // openContainedRegular is the portable fallback: open through os.OpenRoot,

@@ -627,3 +627,25 @@ func TestAllMemoryTargetDirs_SkipsUnresolvableSlugs(t *testing.T) {
 		t.Errorf("should skip unresolvable slugs, got %v", dirs)
 	}
 }
+
+// A symlinked spec file in the cache must not be read through to build
+// MEMORY.md index entries: its out-of-cache target contents must not leak.
+func TestBuildMemoryIndexEntries_RejectsSymlink(t *testing.T) {
+	cacheDir := t.TempDir()
+	outsideDir := t.TempDir()
+	secretPath := filepath.Join(outsideDir, "secret.md")
+	secret := []byte("---\nname: leaked-secret\ndescription: exfiltrated\n---\n# x\n")
+	if err := os.WriteFile(secretPath, secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(cacheDir, "leak.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := BuildMemoryIndexEntries(cacheDir, "my-memory", []string{"leak.md"})
+	for _, e := range entries {
+		if strings.Contains(e.Title, "leaked") || strings.Contains(e.Description, "exfiltrated") {
+			t.Errorf("symlinked spec file leaked into MEMORY.md index: %+v", e)
+		}
+	}
+}

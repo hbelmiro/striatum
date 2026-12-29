@@ -17,7 +17,7 @@ jobs:
 
     services:
       registry:
-        image: registry:2
+        image: registry:2@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278
         ports:
           - 5000:5000
 

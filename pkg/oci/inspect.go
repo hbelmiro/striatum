@@ -8,7 +8,6 @@ import (
 	"github.com/hbelmiro/striatum/pkg/artifact"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2"
-	"oras.land/oras-go/v2/content"
 )
 
 // loadArtifactFromOCI resolves ref, fetches the OCI image manifest and config blob
@@ -21,7 +20,7 @@ func loadArtifactFromOCI(ctx context.Context, target oras.ReadOnlyTarget, ref st
 		return zero, nil, nil, fmt.Errorf("resolve %q: %w", ref, err)
 	}
 
-	manifestBytes, err := content.FetchAll(ctx, target, desc)
+	manifestBytes, err := fetchAllCapped(ctx, target, desc)
 	if err != nil {
 		return zero, nil, nil, fmt.Errorf("fetch OCI manifest: %w", err)
 	}
@@ -31,7 +30,7 @@ func loadArtifactFromOCI(ctx context.Context, target oras.ReadOnlyTarget, ref st
 		return zero, nil, nil, fmt.Errorf("parse OCI manifest: %w", err)
 	}
 
-	configBytes, err := content.FetchAll(ctx, target, ociManifest.Config)
+	configBytes, err := fetchAllCapped(ctx, target, ociManifest.Config)
 	if err != nil {
 		return zero, nil, nil, fmt.Errorf("fetch OCI config blob: %w", err)
 	}
@@ -86,7 +85,7 @@ func LoadImage(ctx context.Context, target oras.ReadOnlyTarget, ref string) (oci
 func FetchLayerFromManifest(ctx context.Context, target oras.ReadOnlyTarget, ociManifest ocispec.Manifest, title string) ([]byte, error) {
 	for _, l := range ociManifest.Layers {
 		if l.Annotations != nil && l.Annotations["org.opencontainers.image.title"] == title {
-			return content.FetchAll(ctx, target, l)
+			return fetchAllCapped(ctx, target, l)
 		}
 	}
 	return nil, fmt.Errorf("no layer titled %q", title)

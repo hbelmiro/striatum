@@ -1,0 +1,22 @@
+---
+name: OSV-Scanner
+
+on:
+  schedule:
+    # Daily at 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  # Required to upload SARIF file to CodeQL.
+  actions: read
+  # Required to upload SARIF file to the security tab.
+  security-events: write
+  contents: read
+
+jobs:
+  scan-scheduled:
+    name: OSV-Scanner daily scan
+    # Reusable workflow calls are not covered by Dependabot's github_actions
+    # ecosystem, so keep the full-length commit SHA pin manually.
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1

@@ -19,6 +19,20 @@ func TestCacheRoot_UsesSTRIATUM_HOME(t *testing.T) {
 	}
 }
 
+// A relative STRIATUM_HOME is resolved against the process working directory
+// so the cache location stays stable even if the process changes cwd later.
+func TestCacheRoot_RelativeSTRIATUM_HOMEIsAbsolute(t *testing.T) {
+	t.Setenv("STRIATUM_HOME", "rel/striatum-home")
+	want, err := filepath.Abs(filepath.Join("rel", "striatum-home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := CacheRoot()
+	if got != want {
+		t.Errorf("CacheRoot() = %q, want %q", got, want)
+	}
+}
+
 func TestCacheRoot_DefaultsToHome(t *testing.T) {
 	t.Setenv("STRIATUM_HOME", "") // clear if set
 	home, err := os.UserHomeDir()

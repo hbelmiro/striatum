@@ -31,6 +31,24 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+signs:
+  # cosign >= v3 defaults to the new bundle format and ignores the legacy
+  # --output-signature/--output-certificate flags, so sign with a bundle only
+  # (verify with `cosign verify-blob --bundle checksums.txt.sigstore.json`).
+  # `signature` names the bundle so GoReleaser finds and uploads it.
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    output: true
+    args:
+      - sign-blob
+      - "--yes"
+      - "--bundle=${artifact}.sigstore.json"
+      - "${artifact}"
+
+sboms:
+  - artifacts: archive
+
 changelog:
   sort: asc
   filters:
@@ -51,6 +69,7 @@ brews:
     commit_author:
       name: goreleaser
       email: goreleaser@users.noreply.github.com
+      use_github_app_token: true
     commit_msg_template: "chore(brew): update {{ .ProjectName }} formula to {{ .Tag }}"
     homepage: "https://github.com/hbelmiro/striatum"
     description: "OCI-native CLI for packaging and distributing AI artifacts"

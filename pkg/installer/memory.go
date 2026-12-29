@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -246,37 +247,72 @@ func KebabToTitleCase(s string) string {
 }
 
 // InstallMemoryToTarget copies only spec.files (not artifact.json) from
-// cacheDir to memoryDir/<artifactName>/.
+// cacheDir to memoryDir/<artifactName>/. The copy is staged in a sibling
+// temp dir and swapped in via a backup rename, so a failure at any point
+// does not leave a partial install and does not destroy a previously
+// installed memory.
 func InstallMemoryToTarget(cacheDir, memoryDir, artifactName string, specFiles []string) error {
-	dest := filepath.Join(memoryDir, artifactName)
-	if err := os.RemoveAll(dest); err != nil {
-		return fmt.Errorf("clean memory target: %w", err)
+	if err := os.MkdirAll(memoryDir, 0o755); err != nil {
+		return fmt.Errorf("create memory target dir: %w", err)
 	}
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return fmt.Errorf("create memory target: %w", err)
+	return stageAndSwap(filepath.Join(memoryDir, artifactName), artifactName+".staging-", func(staging string) error {
+		return copyMemoryFiles(cacheDir, staging, specFiles)
+	})
+}
+
+func copyMemoryFiles(cacheDir, staging string, specFiles []string) error {
+	// Open the cache dir as a root: os.Root.Open resolves symlinks and
+	// fails for any path that escapes the cache, closing the
+	// intermediate-directory symlink gap (e.g. a symlinked sub/ inside the
+	// cache pointing outside it).
+	cacheRoot, err := os.OpenRoot(cacheDir)
+	if err != nil {
+		return fmt.Errorf("open cache dir: %w", err)
 	}
+	defer func() { _ = cacheRoot.Close() }()
 	for _, f := range specFiles {
-		dstPath := filepath.Join(dest, filepath.FromSlash(f))
-		if rel, relErr := filepath.Rel(dest, dstPath); relErr != nil || strings.HasPrefix(rel, "..") {
+		dstPath := filepath.Join(staging, filepath.FromSlash(f))
+		if rel, relErr := filepath.Rel(staging, dstPath); relErr != nil || strings.HasPrefix(rel, "..") {
 			return fmt.Errorf("file %q escapes target directory", f)
 		}
-		src := filepath.Join(cacheDir, filepath.FromSlash(f))
-		data, err := os.ReadFile(src)
+		data, mode, err := readSpecFile(cacheRoot, f)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", f, err)
+			return err
 		}
-		info, err := os.Stat(src)
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", f, err)
-		}
-		if dir := filepath.Dir(dstPath); dir != dest {
+		if dir := filepath.Dir(dstPath); dir != staging {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return fmt.Errorf("create dir for %s: %w", f, err)
 			}
 		}
-		if err := os.WriteFile(dstPath, data, info.Mode()); err != nil {
+		if err := os.WriteFile(dstPath, data, mode); err != nil {
 			return fmt.Errorf("write %s: %w", f, err)
 		}
 	}
 	return nil
+}
+
+// readSpecFile reads a spec file relative to the cache root. os.Root.Open
+// rejects paths that escape the root, including via symlinks, and the opened
+// file must be a regular file. The returned file mode is the source's
+// permissions masked to a safe subset.
+func readSpecFile(root *os.Root, f string) (data []byte, mode os.FileMode, err error) {
+	fh, err := rootOpenNonBlock(root, filepath.FromSlash(f))
+	if err != nil {
+		return nil, 0, fmt.Errorf("open %s: %w", f, err)
+	}
+	finfo, err := fh.Stat()
+	if err != nil {
+		fh.Close()
+		return nil, 0, fmt.Errorf("stat %s: %w", f, err)
+	}
+	if !finfo.Mode().IsRegular() {
+		fh.Close()
+		return nil, 0, fmt.Errorf("refusing to read %s: not a regular file (mode %s); cached artifacts must contain only directories and regular files", f, finfo.Mode())
+	}
+	data, err = io.ReadAll(fh)
+	fh.Close()
+	if err != nil {
+		return nil, 0, fmt.Errorf("read %s: %w", f, err)
+	}
+	return data, finfo.Mode().Perm() & 0o755, nil
 }

@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hbelmiro/striatum/internal/testsys"
 )
 
 func TestTargets_CursorEmptyProject(t *testing.T) {
@@ -231,6 +234,13 @@ func TestInstallToTarget_CreatesCopy(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "SKILL.md")); err != nil {
 		t.Errorf("SKILL.md not copied: %v", err)
 	}
+	destInfo, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := destInfo.Mode().Perm(); perm != 0o755 {
+		t.Errorf("installed dir mode = %o, want 755", perm)
+	}
 }
 
 func TestInstallToTarget_OverwritesExisting(t *testing.T) {
@@ -255,6 +265,86 @@ func TestInstallToTarget_OverwritesExisting(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(targetDir, "my-skill", "artifact.json")); err != nil {
 		t.Errorf("artifact.json not present: %v", err)
+	}
+}
+
+func TestInstallToTarget_RejectsSymlink(t *testing.T) {
+	cacheDir := t.TempDir()
+	outsideDir := t.TempDir()
+	secretPath := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "SKILL.md"), []byte("# x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(cacheDir, "leak.txt")
+	if err := os.Symlink(secretPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	targetDir := t.TempDir()
+	err := InstallToTarget(cacheDir, targetDir, "my-skill")
+	if err == nil {
+		t.Fatal("InstallToTarget with symlink in cache want error, got nil")
+	}
+	if !strings.Contains(err.Error(), "leak.txt") {
+		t.Errorf("error should name the offending path, got %q", err.Error())
+	}
+	data, readErr := os.ReadFile(filepath.Join(targetDir, "my-skill", "leak.txt"))
+	if readErr == nil {
+		t.Fatalf("symlink target contents must not be copied; got %q", string(data))
+	}
+}
+
+func TestInstallToTarget_RejectsNestedSymlink(t *testing.T) {
+	cacheDir := t.TempDir()
+	subDir := filepath.Join(cacheDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	secretPath := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(subDir, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	targetDir := t.TempDir()
+	err := InstallToTarget(cacheDir, targetDir, "my-skill")
+	if err == nil {
+		t.Fatal("InstallToTarget with nested symlink want error, got nil")
+	}
+	if _, statErr := os.Lstat(filepath.Join(targetDir, "my-skill", "sub", "leak.txt")); statErr == nil {
+		t.Error("symlink target contents must not land in install dir")
+	}
+}
+
+func TestInstallToTarget_RejectsFIFO(t *testing.T) {
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cacheDir, "SKILL.md"), []byte("# x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(cacheDir, "pipe")
+	if err := testsys.Mkfifo(fifoPath); err != nil {
+		t.Skipf("cannot create FIFO: %v", err)
+	}
+
+	targetDir := t.TempDir()
+	done := make(chan error, 1)
+	go func() { done <- InstallToTarget(cacheDir, targetDir, "my-skill") }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("InstallToTarget with FIFO in cache want error, got nil")
+		}
+		if !strings.Contains(err.Error(), "pipe") {
+			t.Errorf("error should name the offending path, got %q", err.Error())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("InstallToTarget hung on FIFO; copyDir must reject non-regular files")
 	}
 }
 
@@ -451,5 +541,78 @@ func TestCreateWorkflowSymlink_CreatesParentDirectoryIfMissing(t *testing.T) {
 	linkPath := filepath.Join(workflowsDir, "my-workflow.js")
 	if _, err := os.Lstat(linkPath); err != nil {
 		t.Fatalf("symlink not created: %v", err)
+	}
+}
+
+// A failed install must leave a previously installed artifact intact and no
+// staging directory behind.
+func TestInstallToTarget_FailurePreservesExistingInstall(t *testing.T) {
+	targetDir := t.TempDir()
+	dest := filepath.Join(targetDir, "my-skill")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "SKILL.md"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cacheDir, "SKILL.md"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(cacheDir, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := InstallToTarget(cacheDir, targetDir, "my-skill"); err == nil {
+		t.Fatal("InstallToTarget want error for symlink in cache, got nil")
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "old" {
+		t.Errorf("existing install was destroyed by failed install; SKILL.md = %q", data)
+	}
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "my-skill" {
+			t.Errorf("leftover staging dir %q after failed install", e.Name())
+		}
+	}
+}
+
+// The staging directory must not collide with a legitimately installed
+// artifact named "<name>.staging".
+func TestInstallToTarget_StagingDoesNotClobberSibling(t *testing.T) {
+	targetDir := t.TempDir()
+	sibling := filepath.Join(targetDir, "my-skill.staging")
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cacheDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cacheDir, "SKILL.md"), []byte("# x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallToTarget(cacheDir, targetDir, "my-skill"); err != nil {
+		t.Fatalf("InstallToTarget: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(sibling, "keep.txt"))
+	if err != nil {
+		t.Fatalf("sibling artifact my-skill.staging was clobbered: %v", err)
+	}
+	if string(data) != "keep" {
+		t.Errorf("sibling content = %q, want %q", data, "keep")
 	}
 }
